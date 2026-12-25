@@ -836,6 +836,9 @@ enum PlaybackError: Error {
         case YtDlpFailure.failed: "Paper Plane couldn't get this video from the page."
         case MediaProbeError.protectedContent: "This video is protected, so Paper Plane can't play it."
         case PlanError.noVideoTrack: fromTheWeb ? "This stream has no video." : "This file has no video."
+        // The site answered, but with nothing that plays: the same link won't do better next time.
+        case TranscodeError.notReadyInTime where fromTheWeb, TranscodeError.ffmpegFailed where fromTheWeb:
+            "Paper Plane couldn't get this video from the site. If the page offers another server, try that one."
         case is MediaProbeError where fromTheWeb, is TranscodeError where fromTheWeb:
             "Paper Plane couldn't get this video from the site. \(origin.again.capitalizedFirst)."
         case is MediaProbeError: "Paper Plane couldn't read this file. It may be damaged or not a video."

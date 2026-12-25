@@ -45,6 +45,7 @@ public enum FailureLog {
     static func details(for error: any Error) -> String {
         let text = switch error {
         case TranscodeError.ffmpegFailed(let status, let message): "ffmpeg stopped (status \(status)):\n\(message)"
+        case TranscodeError.notReadyInTime: "ffmpeg was stopped: no video was ready within the time allowed"
         case MediaProbeError.ffprobeFailed(let status, let message): "ffprobe stopped (status \(status)):\n\(message)"
         case YtDlpFailure.failed(let reason, let log): "yt-dlp stopped: \(reason ?? "no reason given")\n\(log)"
         default: String(describing: error)

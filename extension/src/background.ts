@@ -2,7 +2,7 @@
 // chrome.storage.session, sets the toolbar button, and sends the chosen video to Paper Plane.
 import { classify } from "./classify";
 import { failureText, hostName, pageMessage, startTime, streamMessage } from "./message";
-import { navigated, newTab, observe, pickHeaders, withVideos, type TabState } from "./tabs";
+import { moved, navigated, newTab, observe, pickHeaders, withVideos, type TabState } from "./tabs";
 import { videosFrom } from "./videos";
 import { button, plan, popupState, sendTarget, type SendResult, type Target } from "./view";
 
@@ -123,6 +123,13 @@ chrome.webRequest.onHeadersReceived.addListener((details) => {
 chrome.webRequest.onErrorOccurred.addListener((details) => {
   pending.delete(details.requestId);
 }, filter);
+
+// A new address with no page load, as when a site moves on to the next episode by itself.
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.url !== undefined) {
+    change(tabId, (tab) => moved(tab, Date.now()));
+  }
+});
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   changes.delete(tabId);

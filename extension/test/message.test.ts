@@ -78,6 +78,7 @@ describe("messages to Paper Plane", () => {
 
   it("tidy titles", () => {
     expect(tidyTitle("  Clip\n name - YouTube ")).toBe("Clip name");
+    expect(tidyTitle("Show S1E2 — FrameXTV")).toBe("Show S1E2");
     expect(tidyTitle(undefined)).toBe("");
   });
 

@@ -1,9 +1,9 @@
 // StreamDetector (spec §5.1): ranks a tab's streams to find the one the user is watching.
-import type { Format } from "./classify";
+import { wrappedIn, type Format } from "./classify";
 
 /** A stream found in a tab. */
 export interface Candidate {
-  /** Origin and path: the same stream when its link's token changes. */
+  /** Origin and path, and those of the link a proxy fetched: the same stream when its link's token changes. */
   key: string;
   /** The newest link to it. */
   url: string;
@@ -40,7 +40,8 @@ export const longVideo = 60;
 
 export function keyOf(url: string): string {
   const parsed = new URL(url);
-  return parsed.origin + parsed.pathname;
+  const wrapped = wrappedIn(parsed);
+  return parsed.origin + parsed.pathname + (wrapped ? `?${wrapped.origin}${wrapped.pathname}` : "");
 }
 
 /** An HLS playlist that isn't one of another's variants: the master, which lists them all. */

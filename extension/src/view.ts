@@ -1,6 +1,7 @@
 // What the toolbar button and its popup show (spec §5.1): grey with nothing found, a click to
 // send when one video is the clear choice, a count and a chooser when it isn't. With nothing
 // found on a web page the button stays grey, but its popup offers to try the page itself.
+import { wrappedIn } from "./classify";
 import { choose, videosOf, type Candidate, type FrameVideo } from "./detector";
 import { isWebPage, isYouTubeVideo } from "./message";
 import type { TabState } from "./tabs";
@@ -98,15 +99,18 @@ export function sendTarget(tab: TabState, plan: Plan, key: unknown): Target | un
   return plan.kind === "offer-page" && typeof key !== "string" ? { kind: "page" } : undefined;
 }
 
+const longestName = 60;
 const formatNames = { hls: "HLS stream", dash: "DASH stream", progressive: "Video file" } as const;
 
 /** The popup's choices: what each is, where it's from, its file's name, and whether it's
  *  playing and how long. */
 export function rows(candidates: Candidate[], videos: FrameVideo[]): Row[] {
   return candidates.map((candidate) => {
-    const url = new URL(candidate.url);
+    const link = new URL(candidate.url);
+    const url = wrappedIn(link) ?? link;
     const related = videosOf(candidate, videos);
-    const parts = [url.pathname.slice(url.pathname.lastIndexOf("/") + 1) || url.hostname];
+    const name = url.pathname.slice(url.pathname.lastIndexOf("/") + 1) || url.hostname;
+    const parts = [name.length > longestName ? `${name.slice(0, longestName)}…` : name]; // some are long tokens
     if (related.some((video) => video.playing)) {
       parts.push("Playing");
     }

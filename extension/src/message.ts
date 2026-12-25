@@ -74,9 +74,9 @@ export function startTime(videos: FrameVideo[], frameId: number): number {
   return seconds(primaryVideo(videosInFrame(videos, frameId))?.currentTime);
 }
 
-/** One line, without YouTube's " - YouTube". */
+/** One line, without YouTube's " - YouTube" or frameXTV's " — FrameXTV". */
 export function tidyTitle(title: string | undefined): string {
-  return (title ?? "").replace(/\s+/g, " ").trim().replace(/ - YouTube$/, "");
+  return (title ?? "").replace(/\s+/g, " ").trim().replace(/ - YouTube$| — FrameXTV$/i, "");
 }
 
 /** What to tell the user when sending failed: the app's own words, or plain ones for Chrome's. */

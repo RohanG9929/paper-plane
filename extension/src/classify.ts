@@ -16,6 +16,25 @@ const segmentExtensions = new Set(["ts", "m4s", "m4a", "aac", "cmfv", "cmfa"]);
 const fileTypes = new Set(["video/mp4", "video/webm", "video/quicktime", "video/x-m4v"]);
 const fileExtensions = new Set(["mp4", "m4v", "webm", "mov"]);
 
+/** The query parameters proxies take the link to fetch in. */
+const proxyParameters = ["url", "uri", "u", "src"];
+
+/** The link a proxy was asked to fetch (`https://proxy.example/get?url=https%3A%2F%2Fcdn…`), if
+ *  `url` is one. Every stream through a proxy has the same path, so only this tells them apart. */
+export function wrappedIn(url: URL): URL | undefined {
+  for (const name of proxyParameters) {
+    const value = url.searchParams.get(name);
+    if (value && /^https?:\/\//i.test(value)) {
+      try {
+        return new URL(value);
+      } catch {
+        // Not a link after all.
+      }
+    }
+  }
+  return undefined;
+}
+
 /** The lower-case extension of the URL's last path component, if it has one. */
 export function extensionOf(url: string): string {
   let path = url;
@@ -29,6 +48,14 @@ export function extensionOf(url: string): string {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
 }
 
+function wrappedExtensionOf(url: string): string {
+  try {
+    return extensionOf(wrappedIn(new URL(url))?.href ?? "");
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Classifies a response by its content type and URL. `requestType` is Chrome's: "media" for a
  * <video> element's own requests, "xmlhttprequest" or "other" for a player's fetches. A video
@@ -36,7 +63,7 @@ export function extensionOf(url: string): string {
  */
 export function classify(url: string, contentType: string | undefined, requestType: string): Kind | undefined {
   const type = (contentType ?? "").split(";")[0]!.trim().toLowerCase();
-  const extension = extensionOf(url);
+  const extension = extensionOf(url) || wrappedExtensionOf(url);
   const manifest = manifestTypes[type] ?? manifestExtensions[extension];
   if (manifest) {
     return manifest;

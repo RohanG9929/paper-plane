@@ -15,6 +15,9 @@ public enum TranscodeError: Error, Equatable {
     case ffmpegFailed(status: Int32, message: String)
     /// The master playlist couldn't be written into the session folder.
     case cannotWriteMasterPlaylist
+    /// The first segments weren't ready within the time allowed: a site that answers but has
+    /// stopped handing over its video keeps ffmpeg trying forever.
+    case notReadyInTime
 }
 
 /// Runs ffmpeg for a conversion plan (spec §3.1).
@@ -59,6 +62,31 @@ public struct Transcoder: Sendable {
         } catch {
             await session.stop()
             throw error
+        }
+    }
+
+    /// The same, but gives up after `limit`, if there is one, with `TranscodeError.notReadyInTime`.
+    /// ffmpeg has stopped and the folder is deleted by then, as when cancelled.
+    public func start(_ plan: ConversionPlan, input: ResolvedInput, from start: Double = 0, in folder: URL,
+                      subtitles: SessionSubtitles = SessionSubtitles(), within limit: Duration?) async throws -> TranscodeSession {
+        let work = Task { try await self.start(plan, input: input, from: start, in: folder, subtitles: subtitles) }
+        let expired = OSAllocatedUnfairLock(initialState: false)
+        let timer = limit.map { limit in
+            Task {
+                try await Task.sleep(for: limit)
+                expired.withLock { $0 = true }
+                work.cancel()
+            }
+        }
+        defer { timer?.cancel() }
+        do {
+            return try await withTaskCancellationHandler {
+                try await work.value
+            } onCancel: {
+                work.cancel()
+            }
+        } catch is CancellationError where expired.withLock({ $0 }) && !Task.isCancelled {
+            throw TranscodeError.notReadyInTime
         }
     }
 

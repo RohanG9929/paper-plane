@@ -10,6 +10,9 @@ public struct StreamPipeline: Sendable {
     /// The IPv4 address the stream server listens on: `LANAddress.current()` in the app,
     /// `127.0.0.1` in tests.
     public var host: String
+    /// How long a web stream may take to get going. One that needs longer for its first seconds
+    /// couldn't keep up with playing anyway. A file gets as long as it needs.
+    public var webStartLimit = Duration.seconds(45)
 
     public init(tools: ToolPaths, folders: SessionFolders = .standard, profile: OutputProfile = .default,
                 host: String) {
@@ -61,7 +64,8 @@ public struct StreamPipeline: Sendable {
             burnIn: choice.burnIn == .text ? burnIn.flatMap { subtitles?.files[$0.id] } : nil,
             duration: media.info.duration)
         let session = try await Transcoder(tools: tools).start(plan, input: media.input, from: start,
-                                                               in: try folders.create(), subtitles: sessionSubtitles)
+                                                               in: try folders.create(), subtitles: sessionSubtitles,
+                                                               within: media.input.isWeb ? webStartLimit : nil)
         do {
             try Task.checkCancellation()
             let server = try await StreamServer.start(serving: session.folder, on: host)

@@ -86,6 +86,53 @@ struct TranscoderTests {
         #expect(!FileManager.default.fileExists(atPath: fake.output.path))
     }
 
+    /// A site that answers but stops handing over its video keeps ffmpeg trying forever.
+    @Test func aStartThatTakesTooLongIsGivenUpAndCleanedUp() async throws {
+        let fake = try FakeFFmpeg(segments: 1, interval: 30)
+        defer { fake.remove() }
+        let startedAt = ContinuousClock.now
+        await #expect(throws: TranscodeError.notReadyInTime) {
+            try await Transcoder(tools: fake.tools).start(Self.plan, input: Self.input, in: fake.output,
+                                                          within: .milliseconds(500))
+        }
+        #expect(ContinuousClock.now - startedAt < TestSupport.promptly(4))
+        #expect(!FileManager.default.fileExists(atPath: fake.output.path))
+    }
+
+    @Test func theTimeLimitLeavesAStartedSessionAloneAndPassesOnOtherFailures() async throws {
+        let fake = try FakeFFmpeg(segments: 20, interval: 0.3)
+        defer { fake.remove() }
+        let session = try await Transcoder(tools: fake.tools).start(Self.plan, input: Self.input, in: fake.output,
+                                                                    within: TestSupport.promptly(5))
+        var last: TranscodeEvent?
+        for await event in session.events {
+            last = event
+        }
+        #expect(last == .finished) // 6 s in, past the limit
+        await session.stop()
+
+        let failing = try FakeFFmpeg(segments: 0, interval: 0, exitStatus: 1, stderr: "Invalid data")
+        defer { failing.remove() }
+        await #expect(throws: TranscodeError.ffmpegFailed(status: 1, message: "Invalid data")) {
+            try await Transcoder(tools: failing.tools).start(Self.plan, input: Self.input, in: failing.output,
+                                                             within: .seconds(20))
+        }
+    }
+
+    @Test func cancellingAStartWithATimeLimitIsStillACancellation() async throws {
+        let fake = try FakeFFmpeg(segments: 1, interval: 30)
+        defer { fake.remove() }
+        let start = Task {
+            try await Transcoder(tools: fake.tools).start(Self.plan, input: Self.input, in: fake.output, within: .seconds(20))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        start.cancel()
+        await #expect(throws: CancellationError.self) {
+            try await start.value
+        }
+        #expect(!FileManager.default.fileExists(atPath: fake.output.path))
+    }
+
     @Test func pauseHoldsFFmpegUntilResume() async throws {
         let fake = try FakeFFmpeg(segments: 100, interval: 0.1)
         defer { fake.remove() }

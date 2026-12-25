@@ -385,6 +385,13 @@ struct PagePlaybackTests {
             == "Paper Plane couldn't get this video from the site. Choose Play Copied Link again.")
         #expect(PlaybackError.message(for: MediaProbeError.unreadableOutput, origin: .file)
             == "Paper Plane couldn't read this file. It may be damaged or not a video.")
+        // The site hands over nothing that plays: asking the same server again won't help.
+        for error in [TranscodeError.notReadyInTime, .ffmpegFailed(status: 183, message: "Invalid data found")] {
+            #expect(PlaybackError.message(for: error, origin: .browser)
+                == "Paper Plane couldn't get this video from the site. If the page offers another server, try that one.")
+        }
+        #expect(PlaybackError.message(for: TranscodeError.ffmpegFailed(status: 1, message: "Invalid data found"), origin: .file)
+            == "Paper Plane couldn't convert this video. Try another file.")
     }
 }
 

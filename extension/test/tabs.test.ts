@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { maximumCandidates, navigated, newTab, observe, pickHeaders, withVideos } from "../src/tabs";
+import { choose } from "../src/detector";
+import { maximumCandidates, moved, navigated, newTab, observe, pickHeaders, withVideos } from "../src/tabs";
 import { replay, seen, segments } from "./fixtures";
 
 describe("tab state", () => {
@@ -39,6 +40,18 @@ describe("tab state", () => {
       seen("https://cdn.example/v/index.m3u8", 6000, { headers: {} }),
     ]);
     expect(tab.candidates[0]?.headers).toEqual({ Cookie: "a=1" });
+  });
+
+  it("prefers the next episode at once when the page moves on to it without loading anew", () => {
+    const video = [{ src: "blob:https://site.example/1", playing: true, currentTime: 9, duration: 1500 }];
+    const [one, two] = ["https://cdn.example/one/index.m3u8", "https://cdn.example/two/index.m3u8"];
+    let tab = replay([seen(one, 0), ...segments("https://cdn.example/one/s", 500, 3)], { 0: video });
+    tab = moved(tab, 5000);
+    // Until then, or if it was only the address that changed, there is still the one video.
+    expect(choose(tab.candidates, tab.videos, 5100)).toMatchObject({ kind: "one", candidate: { url: one } });
+    tab = [seen(two, 5500), ...segments("https://cdn.example/two/s", 5800, 2)].reduce(observe, tab);
+    expect(choose(tab.candidates, tab.videos, 6000)).toMatchObject({ kind: "one", candidate: { url: two } });
+    expect(moved(newTab(), 1)).toEqual(newTab());
   });
 
   it("credits a segment only to a stream on its own host", () => {

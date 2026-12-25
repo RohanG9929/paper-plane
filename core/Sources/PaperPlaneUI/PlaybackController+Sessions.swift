@@ -191,7 +191,7 @@ extension PlaybackController {
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 log.error("Couldn't start a new session: \(String(describing: error), privacy: .private)")
-                fail(PlaybackError.message(for: error), error: error)
+                fail(PlaybackError.message(for: error, origin: origin), error: error)
             }
         }
     }

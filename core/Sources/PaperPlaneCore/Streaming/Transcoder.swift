@@ -253,6 +253,14 @@ public final class TranscodeSession: Sendable {
         }
     }
 
+    /// Marks the stream as complete where it is, for an ffmpeg that died without doing so: the TV
+    /// plays what was converted and ends there, instead of waiting for more.
+    public func endStream() {
+        let playlist = folder.appendingPathComponent(HLSFileNames.mediaPlaylist)
+        guard let text = try? String(contentsOf: playlist, encoding: .utf8), !MediaPlaylist(parsing: text).isComplete else { return }
+        try? (text + (text.hasSuffix("\n") ? "" : "\n") + "#EXT-X-ENDLIST\n").write(to: playlist, atomically: true, encoding: .utf8)
+    }
+
     /// Stops ffmpeg, waits for it to exit and deletes the session folder. Safe to call twice.
     public func stop() async {
         let alreadyStopping = state.withLock { state in

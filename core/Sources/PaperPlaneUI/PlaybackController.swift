@@ -650,8 +650,7 @@ public final class PlaybackController {
                 conversionFinished = true
                 if proxy?.siteRefused == true {
                     // ffmpeg skipped what the site refused and stopped there.
-                    show(notice: "The site stopped sending this video part-way through. "
-                        + "\(origin.again.capitalizedFirst) for the rest.")
+                    showSiteStoppedPartWay()
                 } else {
                     convertedEnd = duration ?? convertedEnd
                 }
@@ -659,12 +658,22 @@ public final class PlaybackController {
                 log.error("ffmpeg failed: \(message, privacy: .private)")
                 if proxy?.blockedUnsafeManifest == true {
                     fail(PlaybackError.unsafeStream)
+                } else if proxy?.siteRefused == true, !isLive, !segments.isEmpty {
+                    // ffmpeg 9.1 crashes when the last segment is refused, where others finish
+                    // early. What it converted is as good to watch either way.
+                    session.endStream()
+                    conversionFinished = true
+                    showSiteStoppedPartWay()
                 } else {
                     let stopped = ConversionStopped(message: message)
                     fail(PlaybackError.message(for: stopped, origin: origin), error: stopped)
                 }
             }
         }
+    }
+
+    private func showSiteStoppedPartWay() {
+        show(notice: "The site stopped sending this video part-way through. \(origin.again.capitalizedFirst) for the rest.")
     }
 
     private static func detail(for media: MediaInfo) -> String {

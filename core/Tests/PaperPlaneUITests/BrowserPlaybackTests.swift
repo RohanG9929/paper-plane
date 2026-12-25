@@ -77,6 +77,10 @@ struct BrowserPlaybackTests {
         await PlaybackControllerTests.eventually { controller.conversionFinished }
         #expect(controller.notice == "The site stopped sending this video part-way through. Reload the page, then click Paper Plane again for the rest.")
         #expect((controller.convertedEnd ?? 0) < 25) // not claimed as converted to the end
+        // Whether ffmpeg finished or crashed there (9.1), the TV plays what there is, then ends.
+        let served = try #require(controller.stream).session.folder.appendingPathComponent("index.m3u8")
+        #expect(try String(contentsOf: served, encoding: .utf8).contains("#EXT-X-ENDLIST"))
+        #expect(controller.phase == .waitingForTV)
         await controller.shutDown()
     }
 

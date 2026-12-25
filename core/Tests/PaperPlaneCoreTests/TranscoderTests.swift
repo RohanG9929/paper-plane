@@ -70,6 +70,22 @@ struct TranscoderTests {
         await session.stop()
     }
 
+    /// An ffmpeg that crashed leaves its playlist open, and a TV would wait for more.
+    @Test func endingTheStreamClosesAnOpenPlaylistOnce() async throws {
+        let fake = try FakeFFmpeg(segments: 3, interval: 0.05, exitStatus: 1)
+        defer { fake.remove() }
+        let session = try await Transcoder(tools: fake.tools).start(Self.plan, input: Self.input, in: fake.output)
+        for await _ in session.events {} // until ffmpeg has exited
+        let playlist = fake.output.appendingPathComponent("index.m3u8")
+        let closed = try String(contentsOf: playlist, encoding: .utf8)
+        session.endStream()
+        #expect(try String(contentsOf: playlist, encoding: .utf8) == closed)
+        try closed.replacingOccurrences(of: "#EXT-X-ENDLIST\n", with: "").write(to: playlist, atomically: true, encoding: .utf8)
+        session.endStream()
+        #expect(try String(contentsOf: playlist, encoding: .utf8) == closed)
+        await session.stop()
+    }
+
     @Test func cancellingTheStartStopsFFmpegAndDeletesTheFolder() async throws {
         let fake = try FakeFFmpeg(segments: 1, interval: 30)
         defer { fake.remove() }

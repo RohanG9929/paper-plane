@@ -12,7 +12,7 @@ struct SubtitleDecodingTests {
     }
 }
 
-@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"))
+@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"), .takesTurns)
 struct SubtitleExtractorTests {
     @Test func convertsEmbeddedAndSidecarSubtitlesToWebVTT() async throws {
         let folder = try TestSupport.makeTemporaryDirectory()

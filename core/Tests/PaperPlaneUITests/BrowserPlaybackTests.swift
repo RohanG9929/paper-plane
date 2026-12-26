@@ -7,7 +7,7 @@ import Testing
 /// Videos sent from the browser (spec §5.3), from scripts/serve-hls.py acting as a site: its
 /// `/cookie/<name>=<value>/…` paths need that cookie and `/status/<code>/…` paths refuse.
 @MainActor
-@Suite(.enabled(if: UITestMedia.available, "Needs ffmpeg and scripts/make-test-media.sh"))
+@Suite(.enabled(if: UITestMedia.available, "Needs ffmpeg and scripts/make-test-media.sh"), .takesTurns)
 struct BrowserPlaybackTests {
     static let refused = "The site stopped the stream — reload the page, then click Paper Plane again."
 

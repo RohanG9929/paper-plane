@@ -217,7 +217,7 @@ struct PlaybackControllerTests {
 /// The controller with the real pipeline on the loopback address. Only a real AirPlay TV can
 /// switch external playback on, so the tests tell the controller directly.
 @MainActor
-@Suite(.enabled(if: UITestMedia.available, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"))
+@Suite(.enabled(if: UITestMedia.available, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"), .takesTurns)
 struct PlaybackControllerMediaTests {
     static func environment(
         host: @escaping @Sendable () -> String? = { "127.0.0.1" },

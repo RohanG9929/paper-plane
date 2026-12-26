@@ -114,7 +114,7 @@ struct UpNextTests {
 
 /// One video after another, and going on where one was left, with real conversions.
 @MainActor
-@Suite(.enabled(if: UITestMedia.available, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"))
+@Suite(.enabled(if: UITestMedia.available, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"), .takesTurns)
 struct UpNextMediaTests {
     /// A folder of episodes, each the ten-second clip.
     private func episodes(_ count: Int, clip: String = "h264_aac.mp4") throws -> (folder: URL, files: [URL]) {

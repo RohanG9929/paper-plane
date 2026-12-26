@@ -73,7 +73,10 @@ struct YtDlpTests {
     /// yt-dlp, and whatever stands in its place, gets none of Paper Plane's privacy permissions:
     /// a disclaimed child's responsible process is itself (security review, Plan 5).
     @Test(.timeLimit(.minutes(1))) func ytDlpIsItsOwnResponsibleProcess() async throws {
-        let fake = try FakeYtDlp("sleep 1; cat \"$DIR/answer.json\"")
+        // It runs until it has been looked at, however long that takes on a busy machine.
+        let fake = try FakeYtDlp("while [ ! -e \"$DIR/seen\" ]; do sleep 0.1; done; cat \"$DIR/answer.json\"")
+        func letItFinish() { try? Data().write(to: fake.folder.appendingPathComponent("seen")) }
+        defer { letItFinish() }
         try YtDlpFixtures.single.write(to: fake.folder.appendingPathComponent("answer.json"), atomically: true, encoding: .utf8)
         let resolving = Task { try await resolve(with: fake) }
         for _ in 0..<1_000 where fake.pid == nil {
@@ -82,6 +85,7 @@ struct YtDlpTests {
         let pid = try #require(fake.pid)
         let responsible = try #require(Self.responsiblePID(for: pid), "no responsibility SPI on this macOS")
         #expect(responsible == pid, "yt-dlp's responsible process is \(responsible), not itself")
+        letItFinish()
         _ = try await resolving.value
     }
 

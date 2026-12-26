@@ -4,7 +4,7 @@ import Testing
 @testable import PaperPlaneCore
 
 /// Subtitles in real sessions, with the real ffmpeg.
-@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"))
+@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"), .takesTurns)
 struct SessionSubtitlesTests {
     static let profile = OutputProfile(surround: false, hdr: true)
 

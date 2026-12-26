@@ -4,7 +4,7 @@ import Testing
 @testable import PaperPlaneCore
 
 /// End to end: probe → plan → ffmpeg → HLS served over HTTP → Apple's player says it's playable.
-@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"))
+@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"), .takesTurns)
 struct PipelineTests {
     struct Case: Sendable, CustomTestStringConvertible {
         var file: String

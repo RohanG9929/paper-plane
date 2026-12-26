@@ -228,7 +228,7 @@ struct TranscoderTests {
 }
 
 /// Converting real test media with the real ffmpeg.
-@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"))
+@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"), .takesTurns)
 struct TranscoderMediaTests {
     /// The Sony's profile, spelled out so these tests don't move if the default changes.
     static let stereoHDR = OutputProfile(surround: false, hdr: true)

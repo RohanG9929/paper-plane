@@ -4,7 +4,7 @@ import Testing
 import UniformTypeIdentifiers
 @testable import PaperPlaneCore
 
-@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"))
+@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"), .takesTurns)
 struct StreamPipelineTests {
     private func pipeline(_ root: URL) throws -> StreamPipeline {
         StreamPipeline(tools: try #require(TestSupport.tools), folders: SessionFolders(root: root), host: "127.0.0.1")

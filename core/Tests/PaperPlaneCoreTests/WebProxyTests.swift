@@ -6,7 +6,7 @@ import Testing
 /// only to the site, and nothing reaches the Mac or the local network unless the stream lives
 /// there. scripts/serve-hls.py plays the sites; it answers as 127.0.0.1 and as localhost, which
 /// count as two hosts of two sites.
-@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"))
+@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"), .takesTurns)
 struct WebProxyTests {
     /// A folder holding the test clip's MPEG-TS segments, and `playlist` naming them as `segment(i)`.
     static func site(playlist name: String = "index.m3u8", segment: (Int) -> String) async throws -> URL {

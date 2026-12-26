@@ -5,7 +5,7 @@ import Testing
 /// Streams from the browser (spec §5.3): served locally by scripts/serve-hls.py, whose
 /// `/cookie/<name>=<value>/…` paths need that cookie and `/status/<code>/…` paths answer with
 /// that status, as a site would.
-@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"))
+@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"), .takesTurns)
 struct WebInputTests {
     static func web(_ url: URL, cookie: String? = nil) -> ResolvedInput {
         ResolvedInput(inputs: [.init(url: url, headers: cookie.map { ["Cookie": $0] } ?? [:])], title: "Web")

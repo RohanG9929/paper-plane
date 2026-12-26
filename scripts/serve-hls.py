@@ -7,6 +7,7 @@ has its own server. Prints "PORT <n>" once listening, so callers can pass --port
 import argparse
 import functools
 import http.server
+import socketserver
 import time
 
 HLS_TYPES = {
@@ -63,6 +64,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             super().log_message(format, *args)
 
 
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        """Python's own also looks up the address's name, which nothing here needs, and which on
+        GitHub's Macs takes half a minute for 127.0.0.1."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory")
@@ -73,7 +82,7 @@ def main():
     options = parser.parse_args()
 
     handler = functools.partial(Handler, directory=options.directory)
-    server = http.server.ThreadingHTTPServer((options.bind, options.port), handler)
+    server = Server((options.bind, options.port), handler)
     server.verbose = options.verbose
     server.log = options.log
     print(f"PORT {server.server_address[1]}", flush=True)

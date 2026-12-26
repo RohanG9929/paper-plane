@@ -5,6 +5,8 @@ import Testing
 /// Swift Testing starts every test at once. Hundreds together, dozens of them converting video,
 /// starve each other on GitHub's three-core runners until some step takes longer than any
 /// reasonable limit. Tests with this trait run a few at a time, one for each core.
+///
+/// Not with `.timeLimit`, which counts the wait for a turn too. The workflow's own limit ends a hang.
 struct TakesTurns: SuiteTrait, TestTrait, TestScoping {
     private static let turns = Turns(max(ProcessInfo.processInfo.activeProcessorCount, 2))
 

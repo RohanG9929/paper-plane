@@ -106,8 +106,7 @@ struct BrowserPlaybackTests {
 
     /// A DASH manifest ffmpeg can't decrypt (CENC, no key) fails plainly: the browser is told, and
     /// the controller is left failed, rather than passing the TV samples that are only noise.
-    @Test(.enabled("Needs an ffmpeg built with libxml2 (DASH)") { await UITestMedia.ffmpegHasDemuxer("dash") },
-          .timeLimit(.minutes(1)))
+    @Test(.enabled("Needs an ffmpeg built with libxml2 (DASH)") { await UITestMedia.ffmpegHasDemuxer("dash") })
     func anEncryptedManifestFailsClearly() async throws {
         let server = try await UITestServer(directory: try await UITestServer.dash(encrypted: true))
         defer { server.stop() }

@@ -225,8 +225,9 @@ extension PlaybackController {
                 turnOff(unreadable: chosen)
             }
         }
-        // A live stream has nowhere else to start than its live edge.
-        return StreamRequest(start: isLive ? 0 : start ?? movieTime, audio: audio, burnIn: option.flatMap { burnsIn($0) ? $0 : nil },
+        // A live stream has nowhere else to start than its live edge. A film may have played to its
+        // end by now, where there's nothing left to convert.
+        return StreamRequest(start: isLive ? 0 : playable(start ?? movieTime), audio: audio, burnIn: option.flatMap { burnsIn($0) ? $0 : nil },
                              subtitles: subtitleFiles, subtitleDelay: subtitleDelay)
     }
 

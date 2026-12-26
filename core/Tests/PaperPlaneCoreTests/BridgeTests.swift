@@ -104,7 +104,7 @@ struct BridgeServerTests {
     /// Something that connects and says nothing is let go, and the next request still works.
     @Test func dropsASilentConnection() async throws {
         let socket = BridgeFixtures.socket()
-        let server = try await BridgeServer.start(at: socket, requestLimit: .milliseconds(200)) { _ in .ok }
+        let server = try await BridgeServer.start(at: socket, requestLimit: .milliseconds(200 * TestSupport.timeScale)) { _ in .ok }
         defer { server.stop() }
         let clock = ContinuousClock()
         let started = clock.now

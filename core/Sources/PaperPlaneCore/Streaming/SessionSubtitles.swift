@@ -41,7 +41,8 @@ public struct SessionSubtitles: Sendable {
     /// A track whose file can't be read is left out.
     func write(into folder: URL, offset: Double) -> [MasterPlaylist.Subtitle] {
         if let burnIn {
-            Self.writeShifted(burnIn, by: offset - delay, to: folder.appendingPathComponent(HLSFileNames.burnInSubtitles))
+            Self.writeShifted(burnIn, by: offset - delay, to: folder.appendingPathComponent(HLSFileNames.burnInSubtitles),
+                              neverEmpty: true)
         }
         // A day when the length is unknown: the playlist must say something.
         let length = max((duration ?? offset + 86_400) - offset, 1)
@@ -58,8 +59,12 @@ public struct SessionSubtitles: Sendable {
     }
 
     @discardableResult
-    private static func writeShifted(_ source: URL, by offset: Double, to destination: URL) -> Bool {
+    private static func writeShifted(_ source: URL, by offset: Double, to destination: URL, neverEmpty: Bool = false) -> Bool {
         guard let text = try? String(contentsOf: source, encoding: .utf8) else { return false }
-        return (try? WebVTT.shifted(text, by: offset).write(to: destination, atomically: true, encoding: .utf8)) != nil
+        var shifted = WebVTT.shifted(text, by: offset)
+        if neverEmpty, !shifted.contains("-->") {
+            shifted += WebVTT.blankCue
+        }
+        return (try? shifted.write(to: destination, atomically: true, encoding: .utf8)) != nil
     }
 }

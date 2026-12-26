@@ -102,6 +102,21 @@ struct SessionSubtitlesTests {
         #expect(bottom > top * 5 + 500, "bottom \(bottom), top \(top)")
     }
 
+    /// After the last line, as in a film's credits, there is nothing left to draw, which ffmpeg
+    /// would refuse.
+    @Test(.enabled("Needs an ffmpeg built with libass, like the bundled one") {
+        await TestSupport.ffmpegHasFilter("subtitles")
+    })
+    func burnsInNothingAfterTheLastLine() async throws {
+        let movie = try Self.movieSubtitles("00:01.000 --> 00:02.000\nThe end\n")
+        let session = try await Self.start("vp9_opus.webm", from: 5, burnIn: .text, subtitles: SessionSubtitles(burnIn: movie))
+        let last = await session.events.first { event in
+            if case .segment = event { false } else { true }
+        }
+        #expect(last == .finished)
+        await session.stop()
+    }
+
     @Test func deletesTheSegmentsItIsTold() async throws {
         let session = try await Self.start("h264_aac.mp4", subtitles: SessionSubtitles())
         _ = await session.events.first { $0 == .finished }

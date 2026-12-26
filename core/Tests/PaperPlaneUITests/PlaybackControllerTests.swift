@@ -959,6 +959,25 @@ struct PlaybackControllerMediaTests {
         await controller.shutDown()
     }
 
+    /// A film can reach its end before a track change, or while one loads. There's nothing to
+    /// convert from there on, and no subtitles left, so the new session starts a moment before.
+    @Test(.enabled("Needs an ffmpeg built with libass, like the bundled one") {
+        await UITestMedia.ffmpegHasFilter("subtitles")
+    })
+    func tracksCanBeChangedAtTheEnd() async throws {
+        let environment = try Self.environment(settings: PlaybackSettings(alwaysBurnInSubtitles: true))
+        let controller = try await playingController(UITestMedia.file("h264_ac3_51.mkv"), environment: environment)
+        controller.togglePause()
+        let duration = try #require(controller.duration)
+        controller.movieTime = duration
+        controller.selectSubtitle("track-0-2")
+        await PlaybackControllerTests.eventually { controller.loading == nil }
+        #expect(controller.phase == .onTV)
+        #expect(controller.stream?.plan.burnIn == .text)
+        #expect(abs(Self.sessionStart(controller) - (duration - 1)) < 0.05)
+        await controller.shutDown()
+    }
+
     /// When the Mac's address changes, the TV can't reach the old one: serve again from the new
     /// address at the current time (spec §6).
     @Test func aNewNetworkAddressServesTheVideoAgain() async throws {

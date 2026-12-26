@@ -626,6 +626,7 @@ public final class PlaybackController {
     /// Gives the player `stream`'s master playlist, or its media playlist once the Mac's display
     /// has refused a master.
     private func load(_ stream: ServedStream) {
+        proxy?.traffic.expectFetch()
         let item = AVPlayerItem(url: opensMediaPlaylist ? stream.mediaPlaylistURL : stream.url)
         observeItem(item)
         player.replaceCurrentItem(with: item)
@@ -714,6 +715,7 @@ public final class PlaybackController {
             }
             let resumesPaused = tvWentAway && userPaused
             tvWentAway = false
+            proxy?.traffic.expectFetch()
             guard !resumesPaused else { return } // the user had paused it before the TV dropped out
             player.play()
             if Self.seeksToStartOnTV, movieTime <= (stream?.session.offset ?? 0) + 1 {

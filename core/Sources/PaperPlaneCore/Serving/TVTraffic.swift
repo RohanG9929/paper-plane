@@ -46,11 +46,23 @@ public final class TVTraffic: Sendable {
         set { state.withLock { $0.isRelaxed = newValue } }
     }
 
+    /// The TV is about to fetch: a video is starting, or moving to another place. Its first
+    /// packets are the ones a busy download loses, and each lost one costs it seconds.
+    public func expectFetch() {
+        beginHold { _ in }
+    }
+
     /// The TV asked for a file.
     func fetchBegan() {
-        let started = state.withLock { state -> (hold: Int, downloads: [Download])? in
+        beginHold { state in
             state.fetches += 1
             state.fetch += 1
+        }
+    }
+
+    private func beginHold(noting change: @Sendable (inout State) -> Void) {
+        let started = state.withLock { state -> (hold: Int, downloads: [Download])? in
+            change(&state)
             guard !state.isHolding, ContinuousClock.now >= state.restsUntil else { return nil }
             state.isHolding = true
             state.hold += 1

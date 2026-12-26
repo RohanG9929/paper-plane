@@ -46,6 +46,7 @@ extension PlaybackController {
         if let sessionTime = sessionTime(forMovieTime: target) {
             movieTime = target
             heading = (target, .now + .seconds(10))
+            proxy?.traffic.expectFetch()
             player.seek(to: CMTime(seconds: sessionTime, preferredTimescale: 600))
         } else {
             restart(at: target, loading: "Moving to \(TimeText.clock(target))…")

@@ -215,6 +215,19 @@ struct TVTrafficTests {
         #expect(gone.seen.isEmpty)
     }
 
+    /// Quiet before the TV's first packets, until it has what it came for.
+    @Test func anExpectedFetchIsHeldFor() async throws {
+        let traffic = TVTraffic(linger: .milliseconds(300))
+        let recorder = Recorder()
+        _ = traffic.add(recorder.download)
+        traffic.expectFetch()
+        #expect(recorder.seen == ["hold"])
+        traffic.fetchBegan()
+        traffic.fetchEnded()
+        try await eventually { recorder.seen.count == 2 }
+        #expect(recorder.seen == ["hold", "release"])
+    }
+
     /// A TV that stops part-way through a segment, or never stops asking, doesn't stop the
     /// download for good: it goes on for a while before it's held again.
     @Test func aHoldEndsByItself() async throws {

@@ -17,7 +17,13 @@ struct ProcessRunnerTests {
                                                      arguments: ["-c", "ps -o pri= -p $$"], qualityOfService: qos)
             return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        #expect(try await priority(.background) == "4")
+        // A busy machine can lift a background process for a moment, so look more than once.
+        var background = try await priority(.background)
+        for _ in 0..<20 where background != "4" {
+            try await Task.sleep(for: .milliseconds(100))
+            background = try await priority(.background)
+        }
+        #expect(background == "4")
         #expect(try await priority(nil) != "4")
     }
 

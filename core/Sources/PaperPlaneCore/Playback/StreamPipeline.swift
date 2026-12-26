@@ -13,6 +13,8 @@ public struct StreamPipeline: Sendable {
     /// How long a web stream may take to get going. One that needs longer for its first seconds
     /// couldn't keep up with playing anyway. A file gets as long as it needs.
     public var webStartLimit = Duration.seconds(45)
+    /// A web stream's download, which makes way for the TV: its proxy's `traffic`.
+    public var traffic: TVTraffic?
 
     public init(tools: ToolPaths, folders: SessionFolders = .standard, profile: OutputProfile = .default,
                 host: String) {
@@ -68,7 +70,7 @@ public struct StreamPipeline: Sendable {
                                                                within: media.input.isWeb ? webStartLimit : nil)
         do {
             try Task.checkCancellation()
-            let server = try await StreamServer.start(serving: session.folder, on: host)
+            let server = try await StreamServer.start(serving: session.folder, on: host, traffic: traffic)
             let offeredNames = names.filter { session.subtitleNames.contains($0.value) }
             return ServedStream(title: media.title, plan: plan, session: session, server: server,
                                 subtitleNames: offeredNames)

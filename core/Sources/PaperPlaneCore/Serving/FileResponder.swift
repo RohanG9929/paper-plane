@@ -20,6 +20,8 @@ struct FileResponder: Sendable {
     struct Response {
         var head: Data
         var body = Data()
+        /// Whether the connection stays open for another request.
+        var keepsConnection = false
     }
 
     /// `head` is the request line and headers, without the blank line that ends them.
@@ -29,6 +31,7 @@ struct FileResponder: Sendable {
         guard requestLine.count == 3, requestLine[2].hasPrefix("HTTP/1.") else {
             return Self.message(400, "Bad Request")
         }
+        let keeps = Self.keepsConnection(version: requestLine[2], header(named: "connection", in: lines))
         let method = requestLine[0]
         guard method == "GET" || method == "HEAD" else {
             return Self.message(405, "Method Not Allowed", extraHeaders: ["Allow: GET, HEAD"])
@@ -38,7 +41,7 @@ struct FileResponder: Sendable {
         guard parts.count == 3, parts[0].isEmpty, parts[1] == token, Self.isPlainFileName(parts[2]),
               let data = try? Data(contentsOf: folder.appendingPathComponent(String(parts[2])), options: .mappedIfSafe)
         else {
-            return Self.message(404, "Not Found")
+            return Self.message(404, "Not Found", keepsConnection: keeps)
         }
 
         let contentType = Self.contentTypes[(String(parts[2]) as NSString).pathExtension.lowercased()]
@@ -57,7 +60,8 @@ struct FileResponder: Sendable {
             return Self.message(416, "Range Not Satisfiable", extraHeaders: ["Content-Range: bytes */\(data.count)"])
         }
         headers.append("Content-Length: \(body.count)")
-        return Response(head: Self.head(status, headers), body: method == "HEAD" ? Data() : body)
+        return Response(head: Self.head(status, headers, keepsConnection: keeps), body: method == "HEAD" ? Data() : body,
+                        keepsConnection: keeps)
     }
 
     // MARK: - Ranges
@@ -107,13 +111,22 @@ struct FileResponder: Sendable {
         return nil
     }
 
-    private static func head(_ status: String, _ headers: [String]) -> Data {
-        Data((["HTTP/1.1 \(status)"] + headers + ["Connection: close", "", ""]).joined(separator: "\r\n").utf8)
+    /// HTTP/1.1 keeps a connection unless told not to; HTTP/1.0 only when told to.
+    static func keepsConnection(version: Substring, _ connection: String?) -> Bool {
+        let options = (connection ?? "").lowercased().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        return version == "HTTP/1.0" ? options.contains("keep-alive") : !options.contains("close")
     }
 
-    private static func message(_ code: Int, _ reason: String, extraHeaders: [String] = []) -> Response {
+    private static func head(_ status: String, _ headers: [String], keepsConnection: Bool) -> Data {
+        let connection = "Connection: \(keepsConnection ? "keep-alive" : "close")"
+        return Data((["HTTP/1.1 \(status)"] + headers + [connection, "", ""]).joined(separator: "\r\n").utf8)
+    }
+
+    private static func message(_ code: Int, _ reason: String, extraHeaders: [String] = [],
+                                keepsConnection: Bool = false) -> Response {
         let body = Data("\(reason)\n".utf8)
         let headers = ["Content-Type: text/plain; charset=utf-8", "Content-Length: \(body.count)"] + extraHeaders
-        return Response(head: head("\(code) \(reason)", headers), body: body)
+        return Response(head: head("\(code) \(reason)", headers, keepsConnection: keepsConnection), body: body,
+                        keepsConnection: keepsConnection)
     }
 }

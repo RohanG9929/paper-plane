@@ -1,0 +1,113 @@
+import Foundation
+import os
+
+/// Keeps a web stream's download out of the TV's way. The Mac reads the site and serves the TV
+/// over the same Wi-Fi: a download at full speed made the TV wait seconds, sometimes half a
+/// minute, for a segment that takes a tenth of a second on a quiet network. So downloads hold
+/// still while the TV is fetching, and leave gaps once conversion is comfortably ahead.
+public final class TVTraffic: Sendable {
+    /// Downloads never hold longer than this at a time, and then go on for as long, so a TV that
+    /// stops part-way through a segment, or never stops asking, can't stop the conversion too.
+    static let longestHold = Duration.seconds(3)
+    /// How long downloads go on holding after a fetch: a skip on the TV is several, one after
+    /// another.
+    private let linger: Duration
+
+    struct Download: Sendable {
+        var hold: @Sendable () -> Void
+        var release: @Sendable () -> Void
+    }
+
+    private struct State {
+        var fetches = 0
+        var isHolding = false
+        /// Counts the holds and the fetches, so a late timer doesn't end a newer hold.
+        var hold = 0
+        var fetch = 0
+        /// No holding before this, after a hold that ran into its limit.
+        var restsUntil = ContinuousClock.now
+        var isRelaxed = false
+        var downloads: [UUID: Download] = [:]
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    public init() {
+        linger = .milliseconds(700)
+    }
+
+    init(linger: Duration) {
+        self.linger = linger
+    }
+
+    /// Whether downloads should leave gaps: there's plenty converted ahead of the player.
+    public var isRelaxed: Bool {
+        get { state.withLock { $0.isRelaxed } }
+        set { state.withLock { $0.isRelaxed = newValue } }
+    }
+
+    /// The TV asked for a file.
+    func fetchBegan() {
+        let started = state.withLock { state -> (hold: Int, downloads: [Download])? in
+            state.fetches += 1
+            state.fetch += 1
+            guard !state.isHolding, ContinuousClock.now >= state.restsUntil else { return nil }
+            state.isHolding = true
+            state.hold += 1
+            return (state.hold, Array(state.downloads.values))
+        }
+        guard let started else { return }
+        started.downloads.forEach { $0.hold() }
+        Task {
+            try? await Task.sleep(for: Self.longestHold)
+            release { state in
+                guard state.isHolding, state.hold == started.hold else { return false }
+                state.restsUntil = .now + Self.longestHold
+                return true
+            }
+        }
+    }
+
+    /// The TV has it, or hung up.
+    func fetchEnded() {
+        let last = state.withLock { state -> Int? in
+            state.fetches -= 1
+            return state.fetches == 0 && state.isHolding ? state.fetch : nil
+        }
+        guard let last else { return }
+        Task {
+            try? await Task.sleep(for: linger)
+            release { $0.fetches == 0 && $0.fetch == last }
+        }
+    }
+
+    private func release(if ready: @Sendable (inout State) -> Bool) {
+        let downloads = state.withLock { state -> [Download] in
+            guard state.isHolding, ready(&state) else { return [] }
+            state.isHolding = false
+            return Array(state.downloads.values)
+        }
+        downloads.forEach { $0.release() }
+    }
+
+    /// Holds `download` whenever the TV is fetching, from now until `remove`.
+    func add(_ download: Download) -> UUID {
+        let id = UUID()
+        let holding = state.withLock { state in
+            state.downloads[id] = download
+            return state.isHolding
+        }
+        if holding {
+            download.hold()
+            // The TV may have finished between the two.
+            if !state.withLock({ $0.isHolding }) {
+                download.release()
+            }
+        }
+        return id
+    }
+
+    func remove(_ id: UUID) {
+        state.withLock { $0.downloads[id] = nil }
+    }
+}

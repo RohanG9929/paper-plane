@@ -28,6 +28,9 @@ extension PlaybackController {
 
     // MARK: - Seeking
 
+    /// How many converted seconds ahead of the player are plenty for a web stream.
+    static let comfortablyAhead = 60.0
+
     /// Moves by `seconds` (−10 or +10).
     public func skip(by seconds: Double) {
         seek(toMovieTime: movieTime + seconds)
@@ -42,6 +45,7 @@ extension PlaybackController {
         let target = playable(time)
         if let sessionTime = sessionTime(forMovieTime: target) {
             movieTime = target
+            heading = (target, .now + .seconds(10))
             player.seek(to: CMTime(seconds: sessionTime, preferredTimescale: 600))
         } else {
             restart(at: target, loading: "Moving to \(TimeText.clock(target))…")
@@ -160,6 +164,11 @@ extension PlaybackController {
         }
         loading = text
         seekTarget = time
+        if isWeb, !isLive {
+            // The new session needs the site to itself; the TV plays on from what's converted.
+            stream?.session.pause()
+        }
+        proxy?.traffic.isRelaxed = false
         if let time {
             movieTime = time
         }
@@ -214,6 +223,11 @@ extension PlaybackController {
     func manageWindow() {
         // During a seek the old session still plays on the TV: its segments aren't behind.
         guard let stream, seekTarget == nil else { return }
+        if loading == nil {
+            // Far enough ahead that the download can leave the Wi-Fi to the TV.
+            let ahead = (convertedEnd ?? stream.session.offset) - movieTime
+            proxy?.traffic.isRelaxed = !isLive && ahead > Self.comfortablyAhead
+        }
         let window = SegmentWindow.forFreeSpace(freeSpace())
         let actions = window.actions(playhead: movieTime - stream.session.offset, segments: segments,
                                      conversionPaused: conversionPaused, conversionFinished: conversionFinished,

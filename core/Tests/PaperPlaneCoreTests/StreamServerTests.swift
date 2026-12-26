@@ -35,7 +35,7 @@ struct FileResponderTests {
         let response = try respond("GET /\(Self.token)/index.m3u8?t=1 HTTP/1.1\r\nHost: x")
         #expect(response == [
             "HTTP/1.1 200 OK", "Content-Type: application/vnd.apple.mpegurl", "Accept-Ranges: bytes",
-            "Cache-Control: no-cache", "Content-Length: 8", "Connection: close", "", "#EXTM3U\n",
+            "Cache-Control: no-cache", "Content-Length: 8", "Connection: keep-alive", "", "#EXTM3U\n",
         ].joined(separator: "\r\n"))
     }
 

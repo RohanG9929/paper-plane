@@ -532,6 +532,23 @@ struct PlaybackControllerMediaTests {
         await controller.shutDown()
     }
 
+    /// The player reports the old position until the TV has moved; skips pressed meanwhile add up.
+    @Test func quickSkipsAddUp() async throws {
+        let controller = try await playingController()
+        controller.player.pause()
+        controller.seek(toMovieTime: 1)
+        controller.skip(by: 3)
+        controller.timeChanged(CMTime(seconds: 0.2, preferredTimescale: 600)) // still where it was
+        #expect(controller.movieTime == 4)
+        controller.skip(by: 3)
+        #expect(controller.movieTime == 7)
+        controller.timeChanged(CMTime(seconds: 7.1, preferredTimescale: 600)) // there
+        #expect(abs(controller.movieTime - 7.1) < 0.01)
+        controller.timeChanged(CMTime(seconds: 2, preferredTimescale: 600)) // moved with the TV's own remote
+        #expect(controller.movieTime == 2)
+        await controller.shutDown()
+    }
+
     /// While a track change's new session starts (here waiting on the subtitles' conversion),
     /// the TV plays on: the clock keeps going, and the new session starts where playback has got
     /// to by then, not where it was when the track was chosen.

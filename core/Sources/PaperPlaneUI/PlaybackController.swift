@@ -206,6 +206,9 @@ public final class PlaybackController {
     /// While a seek's new session starts: where it goes. The old session plays on meanwhile,
     /// so the clock and the converted-video window leave it alone.
     @ObservationIgnored var seekTarget: Double?
+    /// Where a seek within the session is heading, until the TV gets there or `until` passes. The
+    /// player reports the old position meanwhile, which another skip mustn't count from.
+    @ObservationIgnored var heading: (target: Double, until: ContinuousClock.Instant)?
     /// Free space as last asked, which takes milliseconds.
     @ObservationIgnored var freeSpaceChecked: (at: ContinuousClock.Instant, bytes: Int64)?
     /// Finishes once every stream stopped and every start cancelled so far has cleaned up.
@@ -425,6 +428,7 @@ public final class PlaybackController {
         subtitle = nil
         loading = nil
         seekTarget = nil
+        heading = nil
         failureLog = nil
         segments = []
         conversionPaused = false
@@ -533,6 +537,7 @@ public final class PlaybackController {
         guard !Task.isCancelled, !(error is CancellationError) else { return replaced }
         log.error("Couldn't play \(title, privacy: .private): \(String(describing: error), privacy: .private)")
         let message = proxy?.blockedUnsafeManifest == true ? PlaybackError.unsafeStream
+            : proxy?.siteIsLimiting == true ? PlaybackError.siteLimiting
             : PlaybackError.message(for: error, origin: origin)
         fail(message, error: error)
         return .failed(message)
@@ -581,8 +586,10 @@ public final class PlaybackController {
     func pipeline() throws -> StreamPipeline {
         guard let tools = environment.tools() else { throw PlaybackError.noFFmpeg }
         guard let host = environment.host() else { throw PlaybackError.offline }
-        return StreamPipeline(tools: tools, folders: environment.folders, profile: environment.settings().profile,
-                              host: host)
+        var pipeline = StreamPipeline(tools: tools, folders: environment.folders, profile: environment.settings().profile,
+                                      host: host)
+        pipeline.traffic = proxy?.traffic
+        return pipeline
     }
 
     /// Converts the text subtitles in the background; sessions started afterwards offer them. A
@@ -606,6 +613,7 @@ public final class PlaybackController {
         self.stream = stream
         audio = stream.plan.audio
         movieTime = stream.session.offset
+        heading = nil
         convertedEnd = nil
         segments = []
         conversionPaused = false
@@ -673,6 +681,10 @@ public final class PlaybackController {
     }
 
     private func showSiteStoppedPartWay() {
+        guard proxy?.siteIsLimiting != true else {
+            show(notice: "The site stopped sending this video part-way through: it's had too many requests. Try again later for the rest.")
+            return
+        }
         show(notice: "The site stopped sending this video part-way through. \(origin.again.capitalizedFirst) for the rest.")
     }
 
@@ -760,9 +772,14 @@ public final class PlaybackController {
         fail("Paper Plane couldn't play this video. Try another file.", error: PlayerFailed(reason: reason))
     }
 
-    private func timeChanged(_ time: CMTime) {
+    func timeChanged(_ time: CMTime) {
         guard let stream, phase == .onTV, seekTarget == nil, time.isNumeric else { return }
-        movieTime = stream.session.offset + time.seconds
+        let reached = stream.session.offset + time.seconds
+        if let heading, abs(reached - heading.target) > 3, ContinuousClock.now < heading.until {
+            return
+        }
+        heading = nil
+        movieTime = reached
         manageWindow()
     }
 
@@ -817,6 +834,9 @@ enum PlaybackError: Error {
     static func siteStopped(_ origin: VideoOrigin) -> String {
         "The site stopped the stream — \(origin.again)."
     }
+
+    /// The site answered "too many requests". A fresh link wouldn't help.
+    static let siteLimiting = "The site has had too many requests and wants a break. Try again later, or try another server on the page."
 
     /// A manifest the proxy couldn't make safe for ffmpeg — an address that would leave the proxy,
     /// or one it couldn't verify (a DTD, or XML it can't parse). Not the site's fault to retry

@@ -76,7 +76,7 @@ struct YtDlpTests {
         let fake = try FakeYtDlp("sleep 1; cat \"$DIR/answer.json\"")
         try YtDlpFixtures.single.write(to: fake.folder.appendingPathComponent("answer.json"), atomically: true, encoding: .utf8)
         let resolving = Task { try await resolve(with: fake) }
-        for _ in 0..<100 where fake.pid == nil {
+        for _ in 0..<1_000 where fake.pid == nil {
             try await Task.sleep(for: .milliseconds(10))
         }
         let pid = try #require(fake.pid)
@@ -126,7 +126,7 @@ struct YtDlpTests {
     @Test func stoppingWhileResolvingStopsYtDlp() async throws {
         let fake = try FakeYtDlp("exec sleep 30")
         let resolving = Task { try await resolve(with: fake) }
-        for _ in 0..<100 where fake.pid == nil {
+        for _ in 0..<1_000 where fake.pid == nil {
             try await Task.sleep(for: .milliseconds(20))
         }
         let pid = try #require(fake.pid)

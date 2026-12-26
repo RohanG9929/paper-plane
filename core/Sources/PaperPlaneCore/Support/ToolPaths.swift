@@ -31,6 +31,13 @@ public struct ToolPaths: Equatable, Sendable {
         bundleURL.appendingPathComponent("Contents/Helpers", isDirectory: true)
     }
 
+    /// The Deno the app ships, which yt-dlp runs YouTube's JavaScript in. nil in a development build
+    /// made without scripts/fetch-deno.sh.
+    public static func deno(inBundle bundleURL: URL) -> URL? {
+        let deno = helpers(inBundle: bundleURL).appendingPathComponent("deno")
+        return FileManager.default.isExecutableFile(atPath: deno.path) ? deno : nil
+    }
+
     /// The ffmpeg and ffprobe the app ships, in `Contents/Helpers/` of the bundle at `bundleURL`.
     /// nil if either is missing (a development build made without scripts/build-ffmpeg.sh).
     public static func inBundle(at bundleURL: URL) -> ToolPaths? {

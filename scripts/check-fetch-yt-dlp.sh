@@ -14,10 +14,13 @@ trap cleanup EXIT
 # Two releases: 2026.10.12 is right; 2026.10.13's sums name another file's digest.
 release() { # tag, content, digest (empty for the right one)
   local folder="$work/site/download/$1"
-  mkdir -p "$folder"
-  printf '%s' "$2" > "$folder/yt-dlp_macos"
-  local digest="${3:-$(shasum -a 256 "$folder/yt-dlp_macos" | awk '{ print $1 }')}"
-  printf '%s  yt-dlp\n%s  yt-dlp_macos\n%s  yt-dlp_macos.zip\n' "$(printf '1%.0s' {1..64})" "$digest" "$(printf '2%.0s' {1..64})" \
+  mkdir -p "$folder/unpacked/_internal"
+  printf '%s' "$2" > "$folder/unpacked/yt-dlp_macos"
+  chmod +x "$folder/unpacked/yt-dlp_macos"
+  echo library > "$folder/unpacked/_internal/lib"
+  ditto -c -k "$folder/unpacked" "$folder/yt-dlp_macos.zip"
+  local digest="${3:-$(shasum -a 256 "$folder/yt-dlp_macos.zip" | awk '{ print $1 }')}"
+  printf '%s  yt-dlp\n%s  yt-dlp_macos\n%s  yt-dlp_macos.zip\n' "$(printf '1%.0s' {1..64})" "$(printf '2%.0s' {1..64})" "$digest" \
     > "$folder/SHA2-256SUMS"
 }
 release 2026.10.12 '#!/bin/sh
@@ -50,13 +53,13 @@ fetch() { # api name, then env assignments
 
 fetch latest
 check "the latest release lands with its version" \
-  '[[ $? -eq 0 && -x "$work/dest/yt-dlp" && "$("$work/dest/yt-dlp")" == good && "$(cat "$work/dest/VERSION")" == 2026.10.12 ]]'
+  '[[ $? -eq 0 && -f "$work/dest/yt-dlp/_internal/lib" && "$("$work/dest/yt-dlp/yt-dlp_macos")" == good && "$(cat "$work/dest/VERSION")" == 2026.10.12 ]]'
 fetch latest YTDLP_VERSION=2026.10.11
-check "a pinned release is fetched" '[[ "$("$work/dest/yt-dlp")" == pinned && "$(cat "$work/dest/VERSION")" == 2026.10.11 ]]'
+check "a pinned release is fetched" '[[ "$("$work/dest/yt-dlp/yt-dlp_macos")" == pinned && "$(cat "$work/dest/VERSION")" == 2026.10.11 ]]'
 fetch tampered
 status=$?
 check "a wrong digest is refused and changes nothing" \
-  '[[ $status -ne 0 && "$("$work/dest/yt-dlp")" == pinned && "$(cat "$work/dest/VERSION")" == 2026.10.11 ]] && grep -q "doesn.t match" "$work/out"'
+  '[[ $status -ne 0 && "$("$work/dest/yt-dlp/yt-dlp_macos")" == pinned && "$(cat "$work/dest/VERSION")" == 2026.10.11 ]] && grep -q "doesn.t match" "$work/out"'
 fetch bad
 status=$?
 check "a tag that isn't a version is refused" '[[ $status -ne 0 ]] && grep -q "isn.t a yt-dlp version" "$work/out"'

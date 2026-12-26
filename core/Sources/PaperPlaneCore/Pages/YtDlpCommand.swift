@@ -21,10 +21,11 @@ enum YtDlpCommand {
     /// One JSON answer for one video (a playlist link gives its first). Configuration comes only
     /// from standard input, never from the owner's own yt-dlp settings, and the page comes after
     /// `--`, so it can never be read as an option. `ffmpeg` is the app's, which yt-dlp uses to
-    /// judge which formats it can merge.
-    static func arguments(page: URL, cacheFolder: URL, ffmpeg: URL? = nil) -> [String] {
+    /// judge which formats it can merge, and so is `deno`, which it runs YouTube's own JavaScript in.
+    static func arguments(page: URL, cacheFolder: URL, ffmpeg: URL? = nil, deno: URL? = nil) -> [String] {
         ["-J", "--no-playlist", "--playlist-items", "1", "--socket-timeout", "20", "--cache-dir", cacheFolder.path]
             + (ffmpeg.map { ["--ffmpeg-location", $0.path] } ?? [])
+            + (deno.map { ["--js-runtimes", "deno:\($0.path)"] } ?? [])
             + ["-f", formats, "-S", "res:1080", "--ignore-config", "--config-locations", "-", "--", page.absoluteString]
     }
 
@@ -38,7 +39,7 @@ enum YtDlpCommand {
     }
 
     /// The app's environment, with Homebrew's folders after the system's on PATH, so yt-dlp finds
-    /// a JavaScript runtime (Deno) installed there.
+    /// a JavaScript runtime (Deno) installed there when a development build has none of its own.
     static func environment(base: [String: String]) -> [String: String] {
         var environment = base
         var path = (base["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin").split(separator: ":").map(String.init)

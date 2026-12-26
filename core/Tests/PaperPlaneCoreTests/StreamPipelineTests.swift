@@ -4,7 +4,7 @@ import Testing
 import UniformTypeIdentifiers
 @testable import PaperPlaneCore
 
-@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"))
+@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"), .takesTurns)
 struct StreamPipelineTests {
     private func pipeline(_ root: URL) throws -> StreamPipeline {
         StreamPipeline(tools: try #require(TestSupport.tools), folders: SessionFolders(root: root), host: "127.0.0.1")
@@ -53,8 +53,29 @@ struct StreamPipelineTests {
         let stream = try await pipeline.start(media, at: 6)
         let duration = try await AVURLAsset(url: stream.url).load(.duration).seconds
         await stream.stop()
-        #expect(abs(stream.session.offset - 6) < 0.05)
-        #expect(abs(duration - 4) < 1)
+        // It begins earlier, so that moving back a little is instant, but plays from there.
+        #expect(stream.session.offset == 0)
+        #expect(abs(stream.session.startPosition - 6) < 0.05)
+        #expect(abs(duration - 10) < 1)
+    }
+
+    /// The lead is what's read in a moment from this Mac's disk: none for converted video, and
+    /// less for a file with a high bitrate.
+    @Test func onlyCopiedLocalFilesGetALead() async throws {
+        let root = try TestSupport.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pipeline = try pipeline(root)
+        func lead(_ name: String) async throws -> Double {
+            let media = try await pipeline.probe(.file(TestSupport.media(name)))
+            return StreamPipeline.lead(for: media, plan: try ConversionPlanner.plan(media.info, profile: .default))
+        }
+        #expect(try await lead("h264_aac.mp4") == StreamPipeline.longestLead)
+        #expect(try await lead("vp9_opus.webm") == 0)
+
+        let media = try await pipeline.probe(.file(TestSupport.media("h264_aac.mp4")))
+        let web = PlaybackMedia(input: ResolvedInput(inputs: [.init(url: URL(string: "https://example.com/a.mp4")!)], title: "A"),
+                                info: media.info, subtitles: [])
+        #expect(StreamPipeline.lead(for: web, plan: try ConversionPlanner.plan(media.info, profile: .default)) == 0)
     }
 
     @Test func switchesTheAudioTrack() async throws {
@@ -99,7 +120,8 @@ struct StreamPipelineTests {
         subtitles.remove()
 
         #expect(stream.subtitleNames == ["track-0-2": "Subtitles", "file-Movie: Part 1.en.srt": "English — Movie: Part 1.en.srt"])
-        #expect(titles == ["Subtitles", "English — Movie: Part 1.en.srt"])
+        // macOS 27 adds translations of its own, which have no title.
+        #expect(titles.compactMap(\.self) == ["Subtitles", "English — Movie: Part 1.en.srt"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("sessions").path).isEmpty)
     }
 

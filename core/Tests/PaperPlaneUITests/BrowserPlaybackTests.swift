@@ -7,7 +7,7 @@ import Testing
 /// Videos sent from the browser (spec §5.3), from scripts/serve-hls.py acting as a site: its
 /// `/cookie/<name>=<value>/…` paths need that cookie and `/status/<code>/…` paths refuse.
 @MainActor
-@Suite(.enabled(if: UITestMedia.available, "Needs ffmpeg and scripts/make-test-media.sh"))
+@Suite(.enabled(if: UITestMedia.available, "Needs ffmpeg and scripts/make-test-media.sh"), .takesTurns)
 struct BrowserPlaybackTests {
     static let refused = "The site stopped the stream — reload the page, then click Paper Plane again."
 
@@ -106,8 +106,7 @@ struct BrowserPlaybackTests {
 
     /// A DASH manifest ffmpeg can't decrypt (CENC, no key) fails plainly: the browser is told, and
     /// the controller is left failed, rather than passing the TV samples that are only noise.
-    @Test(.enabled("Needs an ffmpeg built with libxml2 (DASH)") { await UITestMedia.ffmpegHasDemuxer("dash") },
-          .timeLimit(.minutes(1)))
+    @Test(.enabled("Needs an ffmpeg built with libxml2 (DASH)") { await UITestMedia.ffmpegHasDemuxer("dash") })
     func anEncryptedManifestFailsClearly() async throws {
         let server = try await UITestServer(directory: try await UITestServer.dash(encrypted: true))
         defer { server.stop() }

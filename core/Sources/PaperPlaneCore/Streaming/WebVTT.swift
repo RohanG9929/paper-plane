@@ -4,6 +4,10 @@ import Foundation
 /// timeline; each session starts `offset` seconds into the movie, so its copy moves every cue
 /// that much earlier.
 enum WebVTT {
+    /// Shows nothing. ffmpeg won't draw subtitles from a file without cues, which is what's left
+    /// of them after the last line of a film.
+    static let blankCue = "\n00:00.000 --> 00:00.001\n\u{A0}\n"
+
     /// `text` with every cue `offset` seconds earlier. Cues that end before the new start are
     /// dropped, and one that spans it starts at 0. The header, styles and notes are kept.
     static func shifted(_ text: String, by offset: Double) -> String {

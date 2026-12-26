@@ -217,7 +217,7 @@ struct PlaybackControllerTests {
 /// The controller with the real pipeline on the loopback address. Only a real AirPlay TV can
 /// switch external playback on, so the tests tell the controller directly.
 @MainActor
-@Suite(.enabled(if: UITestMedia.available, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"))
+@Suite(.enabled(if: UITestMedia.available, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"), .takesTurns)
 struct PlaybackControllerMediaTests {
     static func environment(
         host: @escaping @Sendable () -> String? = { "127.0.0.1" },
@@ -228,7 +228,7 @@ struct PlaybackControllerMediaTests {
         startStream: @escaping @Sendable (StreamPipeline, PlaybackMedia, StreamRequest) async throws -> ServedStream
             = { pipeline, media, request in
                 try await pipeline.start(media, at: request.start, audio: request.audio, burnIn: request.burnIn,
-                                         subtitles: request.subtitles)
+                                         subtitles: request.subtitles, subtitleDelay: request.subtitleDelay)
             },
         saveLog: @escaping @Sendable (String, any Error) -> URL? = { _, _ in nil }
     ) throws -> PlaybackController.Environment {
@@ -429,7 +429,7 @@ struct PlaybackControllerMediaTests {
         controller.externalPlaybackChanged(active: true)
         controller.restart(at: 6, loading: "Moving to 0:06…")
         await PlaybackControllerTests.eventually { controller.loading == nil }
-        #expect(abs((controller.stream?.session.offset ?? 0) - 6) < 0.05)
+        #expect(abs(Self.sessionStart(controller) - 6) < 0.05)
         #expect(Self.playlist(controller) == "index.m3u8")
 
         controller.playerFailed(try #require(controller.player.currentItem), error: Self.refusedForTheDisplay)
@@ -512,6 +512,7 @@ struct PlaybackControllerMediaTests {
     @Test func seekingOutsideTheSessionStartsANewOneThere() async throws {
         let controller = try await playingController()
         let first = try #require(controller.stream)
+        await Self.playerKnowsTheEnd(controller)
         controller.seek(toMovieTime: 4)
         #expect(controller.stream === first)
         #expect(controller.loading == nil)
@@ -519,22 +520,83 @@ struct PlaybackControllerMediaTests {
         controller.restart(at: 6, loading: "Moving to 0:06…")
         #expect(controller.remoteState.status == "Moving to 0:06…")
         await PlaybackControllerTests.eventually { controller.loading == nil }
-        #expect(abs((controller.stream?.session.offset ?? 0) - 6) < 0.05)
+        #expect(abs(Self.sessionStart(controller) - 6) < 0.05)
         #expect(controller.phase == .onTV)
 
-        controller.seek(toMovieTime: 2) // before the new session's start
-        await PlaybackControllerTests.eventually { controller.loading == nil && controller.stream?.session.offset != 6 }
-        #expect(abs((controller.stream?.session.offset ?? 0) - 2) < 0.05)
+        let second = try #require(controller.stream)
+        // The new session holds some of what comes before, so going back a little is instant.
+        #expect(second !== first && second.session.offset < 3)
+        await PlaybackControllerTests.eventually { controller.conversionFinished }
+        controller.seek(toMovieTime: 3)
+        #expect(controller.loading == nil && controller.stream === second)
+
+        controller.segments.removeAll { $0.end + second.session.offset <= 3 } // as the window does once it's far behind
+        controller.seek(toMovieTime: 1)
+        #expect(controller.loading != nil)
+        await PlaybackControllerTests.eventually { controller.loading == nil }
+        #expect(controller.stream !== second)
+        #expect(abs(Self.sessionStart(controller) - 1) < 0.05)
         controller.seek(toMovieTime: 500) // past the end: the last second
         await PlaybackControllerTests.eventually { controller.loading == nil }
         #expect(controller.phase == .onTV)
-        #expect(abs(controller.movieTime - 9) < 0.6)
+        // Or up to a segment (2 s) earlier: the player may start at the beginning of the one it's in.
+        #expect((7...9.6).contains(controller.movieTime))
         await controller.shutDown()
+    }
+
+    /// A session that has just started, in the middle of a film still being converted, is reported at
+    /// its beginning until the TV finds its place. That isn't a TV that ran out and stopped, which
+    /// is back at the beginning too: starting again for it would never end.
+    @Test func aSessionStillFindingItsPlaceIsNotStartedAgain() async throws {
+        let controller = try await playingController()
+        controller.restart(at: 8, loading: "Moving to 0:08…")
+        await PlaybackControllerTests.eventually { controller.loading == nil && controller.conversionFinished }
+        await Self.playerKnowsTheEnd(controller)
+        let session = try #require(controller.stream)
+        try #require(session.session.startPosition > 2)
+        controller.player.pause()
+        controller.conversionFinished = false
+        controller.hasMoved = false
+        controller.heading = nil
+        // A little short of all the TV knows of, but not at the video's own end.
+        let end = try #require(controller.listedEnd)
+        controller.movieTime = end - 1.75
+        try #require(PlaybackController.hasRunOut(at: controller.movieTime, listedEnd: end, duration: controller.duration))
+        controller.timeChanged(.zero)
+        #expect(controller.loading == nil && controller.stream === session)
+
+        // Once it has got going, being back there does mean it stopped.
+        controller.hasMoved = true
+        controller.movieTime = end - 1.75
+        controller.timeChanged(.zero)
+        #expect(controller.loading != nil)
+        await controller.shutDown()
+    }
+
+    /// The TV reads the growing playlist again only every ten seconds or so, and a seek past what it
+    /// has seen lands at the end of that: a new session starts there instead.
+    @Test func aSeekPastWhatTheTVKnowsAboutTakesANewSession() async throws {
+        let controller = try await playingController()
+        controller.player.pause()
+        controller.movieTime = 3
+        #expect(controller.sessionTime(forMovieTime: 8, listedEnd: 9.9) == 8)
+        #expect(controller.sessionTime(forMovieTime: 8, listedEnd: 5) == nil)
+        #expect(controller.sessionTime(forMovieTime: 4, listedEnd: 5) == 4)
+        // It hasn't said yet: what it has played it knows.
+        #expect(controller.sessionTime(forMovieTime: 2, listedEnd: nil) == 2)
+        #expect(controller.sessionTime(forMovieTime: 8, listedEnd: nil) == nil)
+        await controller.shutDown()
+    }
+
+    /// Until the player has read the finished playlist, a seek further on takes a new session.
+    static func playerKnowsTheEnd(_ controller: PlaybackController) async {
+        await PlaybackControllerTests.eventually { (controller.listedEnd ?? 0) > 9.5 }
     }
 
     /// The player reports the old position until the TV has moved; skips pressed meanwhile add up.
     @Test func quickSkipsAddUp() async throws {
         let controller = try await playingController()
+        await Self.playerKnowsTheEnd(controller)
         controller.player.pause()
         controller.seek(toMovieTime: 1)
         controller.skip(by: 3)
@@ -586,7 +648,7 @@ struct PlaybackControllerMediaTests {
         // Copied video starts on the keyframe (every second here) before where playback was when
         // the new session began, which is no earlier than the furthest point seen before it could.
         // (A keyframe's time comes from the file's timebase, a hair short of the whole second.)
-        #expect((controller.stream?.session.offset ?? 0) >= furthest.rounded(.down) - 0.01)
+        #expect(Self.sessionStart(controller) >= furthest.rounded(.down) - 0.01)
         await controller.shutDown()
     }
 
@@ -661,7 +723,7 @@ struct PlaybackControllerMediaTests {
         controller.restart(at: 7, loading: "Moving…")
         try await Task.sleep(for: .milliseconds(20))
         controller.restart(at: 3, loading: "Moving…")
-        try await Task.sleep(for: .milliseconds(20))
+        await PlaybackControllerTests.eventually { calls.withLock { $0 } == 3 } // after settling
         await controller.shutDown()
         #expect(calls.withLock { $0 } == 3)
         #expect(cleaning.withLock { $0 } == 0)
@@ -673,11 +735,12 @@ struct PlaybackControllerMediaTests {
         let controller = try await playingController()
         let folder = try #require(controller.stream?.session.folder)
         controller.conversionFinished = false
+        let segments = controller.segments
         controller.restart(at: 9, loading: "Moving…")
         controller.movieTime = 400 // as if the seek's target were far ahead
         controller.manageWindow()
         #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("seg_00000.m4s").path))
-        #expect(controller.segments.count == 2)
+        #expect(!segments.isEmpty && controller.segments == segments)
         await controller.shutDown()
     }
 
@@ -756,11 +819,123 @@ struct PlaybackControllerMediaTests {
             controller.restart(at: target, loading: "Moving…")
         }
         await PlaybackControllerTests.eventually { controller.loading == nil }
-        #expect(abs((controller.stream?.session.offset ?? 0) - 6) < 0.05)
+        #expect(abs(Self.sessionStart(controller) - 6) < 0.05)
         try await Task.sleep(for: .milliseconds(500))
         #expect(Self.sessionFolders(in: environment).count == 1)
         await controller.shutDown()
         #expect(Self.sessionFolders(in: environment).isEmpty)
+    }
+
+    /// Skipping on past what's converted and straight back: the session that still plays there goes
+    /// on, and the one being started is dropped.
+    @Test func skippingBackWhileASeekLoadsKeepsTheOldSession() async throws {
+        let environment = try Self.environment()
+        let controller = try await playingController(environment: environment)
+        let first = try #require(controller.stream)
+        controller.restart(at: 8, loading: "Moving…")
+        #expect(controller.loading != nil)
+        controller.seek(toMovieTime: 5)
+        #expect(controller.loading == nil && controller.seekTarget == nil)
+        #expect(controller.movieTime == 5)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(controller.stream === first && controller.phase == .onTV)
+        await PlaybackControllerTests.eventually { Self.sessionFolders(in: environment).count == 1 }
+        #expect(Self.sessionFolders(in: environment).count == 1)
+
+        // Not once other tracks were chosen: the old session doesn't have them.
+        controller.restart(at: nil, loading: "Switching…")
+        controller.restart(at: 8, loading: "Moving…")
+        controller.seek(toMovieTime: 5)
+        #expect(controller.loading != nil)
+        await PlaybackControllerTests.eventually { controller.loading == nil }
+        #expect(controller.stream !== first)
+        await controller.shutDown()
+    }
+
+    /// Converting the subtitles reads the whole file, which can take minutes. A video whose
+    /// subtitles are on from the start doesn't wait for that: they're added once they're ready.
+    @Test func aVideoDoesntWaitForItsSubtitles() async throws {
+        let mayFinish = OSAllocatedUnfairLock(initialState: false)
+        let environment = try Self.environment(extractSubtitles: { pipeline, media in
+            while !mayFinish.withLock({ $0 }) {
+                await Self.uncancellableDelay(0.05)
+            }
+            return try await pipeline.extractSubtitles(media)
+        })
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pp-late-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let movie = folder.appendingPathComponent("Film.mp4")
+        try FileManager.default.createSymbolicLink(at: movie, withDestinationURL: UITestMedia.file("h264_aac.mp4"))
+        try FileManager.default.copyItem(at: UITestMedia.file("sample.srt"),
+                                         to: folder.appendingPathComponent("Film.en.forced.srt"))
+        let controller = try await readyController(movie, environment: environment)
+        #expect(controller.subtitle == "file-Film.en.forced.srt")
+        #expect(controller.stream?.subtitleNames.isEmpty == true)
+        #expect(controller.notice == nil)
+
+        mayFinish.withLock { $0 = true }
+        await PlaybackControllerTests.eventually { controller.stream?.subtitleNames.isEmpty == false }
+        #expect(controller.stream?.subtitleNames["file-Film.en.forced.srt"] != nil)
+        await controller.shutDown()
+    }
+
+    /// Nudged subtitles take one new session, however many clicks it took.
+    @Test func subtitlesCanBeMoved() async throws {
+        let started = OSAllocatedUnfairLock(initialState: [Double]())
+        let environment = try Self.environment(startStream: { pipeline, media, request in
+            started.withLock { $0.append(request.subtitleDelay) }
+            return try await pipeline.start(media, at: request.start, audio: request.audio, burnIn: request.burnIn,
+                                            subtitles: request.subtitles, subtitleDelay: request.subtitleDelay)
+        })
+        let controller = try await playingController(UITestMedia.file("h264_ac3_51.mkv"), environment: environment)
+        controller.moveSubtitles(by: 1) // off: nothing to move
+        #expect(controller.subtitleDelay == 0 && controller.remoteState.subtitleDelay == nil)
+        controller.selectSubtitle("track-0-2")
+        await PlaybackControllerTests.eventually { controller.subtitlesAreRead && controller.loading == nil }
+        #expect(controller.remoteState.subtitleDelay == 0)
+        let before = started.withLock { $0.count }
+
+        for _ in 0..<3 {
+            controller.moveSubtitles(by: 0.25)
+        }
+        #expect(controller.remoteState.subtitleDelay == 0.75)
+        await PlaybackControllerTests.eventually { controller.stream?.subtitleDelay == 0.75 }
+        #expect(started.withLock { Array($0.dropFirst(before)) } == [0.75])
+        let folder = try #require(controller.stream?.session.folder)
+        let vtt = try String(contentsOf: folder.appendingPathComponent("sub_0.vtt"), encoding: .utf8)
+        #expect(vtt.contains("00:00:01.75"), "one second in, and three quarters later")
+        controller.setSubtitleDelay(-500)
+        #expect(controller.subtitleDelay == -60)
+        await controller.shutDown()
+    }
+
+    /// Subtitles moved while a seek loads get their session even if that seek is given up on.
+    @Test func subtitlesMovedDuringAnAbandonedSeekStillMove() async throws {
+        let holdsSeeks = OSAllocatedUnfairLock(initialState: false)
+        let environment = try Self.environment(startStream: { pipeline, media, request in
+            if holdsSeeks.withLock({ $0 }) {
+                try await Task.sleep(for: .seconds(60)) // until it's cancelled
+            }
+            return try await pipeline.start(media, at: request.start, audio: request.audio, burnIn: request.burnIn,
+                                            subtitles: request.subtitles, subtitleDelay: request.subtitleDelay)
+        })
+        let controller = try await playingController(UITestMedia.file("h264_ac3_51.mkv"), environment: environment)
+        controller.selectSubtitle("track-0-2")
+        await PlaybackControllerTests.eventually {
+            controller.subtitlesAreRead && controller.loading == nil && controller.conversionFinished
+        }
+        holdsSeeks.withLock { $0 = true }
+        controller.restart(at: 8, loading: "Moving…")
+        controller.moveSubtitles(by: 0.5)
+        await controller.movingSubtitles?.value // which leaves it to the seek's session
+        #expect(controller.seekTarget == 8 && controller.stream?.subtitleDelay == 0)
+
+        holdsSeeks.withLock { $0 = false }
+        controller.seek(toMovieTime: 5)
+        await PlaybackControllerTests.eventually { controller.stream?.subtitleDelay == 0.5 }
+        #expect(controller.stream?.subtitleDelay == 0.5)
+        await controller.shutDown()
     }
 
     /// Between 1 and 2 GB free the window already keeps less ahead, so the user hears why then.
@@ -837,6 +1012,25 @@ struct PlaybackControllerMediaTests {
         await controller.shutDown()
     }
 
+    /// A film can reach its end before a track change, or while one loads. There's nothing to
+    /// convert from there on, and no subtitles left, so the new session starts a moment before.
+    @Test(.enabled("Needs an ffmpeg built with libass, like the bundled one") {
+        await UITestMedia.ffmpegHasFilter("subtitles")
+    })
+    func tracksCanBeChangedAtTheEnd() async throws {
+        let environment = try Self.environment(settings: PlaybackSettings(alwaysBurnInSubtitles: true))
+        let controller = try await playingController(UITestMedia.file("h264_ac3_51.mkv"), environment: environment)
+        controller.togglePause()
+        let duration = try #require(controller.duration)
+        controller.movieTime = duration
+        controller.selectSubtitle("track-0-2")
+        await PlaybackControllerTests.eventually { controller.loading == nil }
+        #expect(controller.phase == .onTV)
+        #expect(controller.stream?.plan.burnIn == .text)
+        #expect(abs(Self.sessionStart(controller) - (duration - 1)) < 0.05)
+        await controller.shutDown()
+    }
+
     /// When the Mac's address changes, the TV can't reach the old one: serve again from the new
     /// address at the current time (spec §6).
     @Test func aNewNetworkAddressServesTheVideoAgain() async throws {
@@ -867,11 +1061,10 @@ struct PlaybackControllerMediaTests {
     @Test func theWindowRestsFFmpegAndDeletesWhatIsBehind() async throws {
         let controller = try await playingController(environment: try Self.environment(freeSpace: { 900_000_000 }))
         let folder = try #require(controller.stream?.session.folder)
-        let real = controller.segments // seg_00000 and seg_00001
-        try #require(real.count == 2)
+        try #require(controller.segments.count >= 2) // seg_00000 and seg_00001 are there to delete
         controller.togglePause()
         controller.conversionFinished = false
-        controller.segments = real + (2..<61).map { SegmentWindow.Segment(index: $0, start: Double($0) * 6, end: Double($0 + 1) * 6) }
+        controller.segments = (0..<61).map { SegmentWindow.Segment(index: $0, start: Double($0) * 6, end: Double($0 + 1) * 6) }
         controller.convertedEnd = 366
 
         controller.manageWindow()
@@ -892,8 +1085,13 @@ struct PlaybackControllerMediaTests {
 
         controller.seek(toMovieTime: 1) // deleted: a new session
         await PlaybackControllerTests.eventually { controller.loading == nil }
-        #expect(abs((controller.stream?.session.offset ?? 0) - 1) < 0.05)
+        #expect(abs(Self.sessionStart(controller) - 1) < 0.05)
         await controller.shutDown()
+    }
+
+    /// Where in the movie the current session starts playing.
+    private static func sessionStart(_ controller: PlaybackController) -> Double {
+        controller.stream.map { $0.session.offset + $0.session.startPosition } ?? 0
     }
 
     /// The title of the subtitle option the player shows, or nil.

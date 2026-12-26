@@ -4,7 +4,7 @@
 #   1. With the app running: a stream that plays, and one the site refuses.
 #   2. With the app quit: the helper starts it, then relays the request.
 #   3. After quitting: no socket, no ffmpeg and no session folder left behind.
-# The app shows its window while this runs. It leaves Chrome's and Brave's folders alone, and
+# The app shows its window while this runs. It leaves the browsers' folders alone, and
 # doesn't let the app look for a yt-dlp update.
 # Usage: scripts/check-bridge.sh [path to Paper Plane.app]
 set -uo pipefail

@@ -54,8 +54,11 @@ clip hevc_hdr10_aac.mkv -f lavfi -i "$VIDEO" -f lavfi -i "$STEREO" \
   -c:a aac -b:a 128k -ac 2
 clip vp9_opus.webm -f lavfi -i "$VIDEO" -f lavfi -i "$STEREO" \
   -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 1M -c:a libopus -b:a 96k -ac 2
-clip av1_flac_51.mkv -f lavfi -i "$VIDEO" -f lavfi -i "$SURROUND51" \
-  -c:v libsvtav1 -preset 12 -crf 45 -pix_fmt yuv420p -c:a flac
+AV1=(-c:v libsvtav1 -preset 12 -crf 45)
+if ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libsvtav1; then
+  AV1=(-c:v libaom-av1 -usage realtime -cpu-used 8 -row-mt 1 -crf 45) # in older ffmpegs
+fi
+clip av1_flac_51.mkv -f lavfi -i "$VIDEO" -f lavfi -i "$SURROUND51" "${AV1[@]}" -pix_fmt yuv420p -c:a flac
 clip mpeg2_dts_51.mkv -f lavfi -i "$VIDEO" -f lavfi -i "$SURROUND51" \
   -c:v mpeg2video -q:v 5 -af "aformat=channel_layouts=5.1(side)" -c:a dca -strict -2
 clip h264_flac_71.mkv -f lavfi -i "$VIDEO" -f lavfi -i "$SURROUND71" "${X264[@]}" -c:a flac

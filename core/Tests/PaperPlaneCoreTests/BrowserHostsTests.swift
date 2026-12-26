@@ -6,7 +6,19 @@ import Testing
 struct BrowserHostsTests {
     static let host = URL(fileURLWithPath: "/Applications/Paper Plane.app/Contents/Helpers/paperplane-host")
 
-    /// Spec §5.2: Chrome and Brave, each only when it's installed.
+    @Test func knowsTheBrowsersBuiltOnChrome() throws {
+        let support = try TestSupport.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: support) }
+        for browser in BrowserHosts.browsers {
+            try FileManager.default.createDirectory(at: support.appendingPathComponent(browser), withIntermediateDirectories: true)
+        }
+        let written = try BrowserHosts.install(host: Self.host, applicationSupport: support)
+        #expect(written.map { $0.path.dropFirst(support.path.count + 1) } == [
+            "Google/Chrome", "BraveSoftware/Brave-Browser", "Microsoft Edge", "Arc/User Data", "Vivaldi",
+        ].map { $0 + "/NativeMessagingHosts/dev.paperplane.host.json" })
+    }
+
+    /// Spec §5.2: each browser only when it's installed.
     @Test func installsForEachBrowserThatIsThere() throws {
         let support = try TestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: support) }

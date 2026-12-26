@@ -22,6 +22,23 @@ public struct RemoteActions: Sendable {
     public var selectSubtitle: @MainActor @Sendable (String?) -> Void
     /// Reveals the saved log of the last failure.
     public var showLog: @MainActor @Sendable () -> Void
+    /// Files dropped to wait for the video that's open.
+    public var addToUpNext: @MainActor @Sendable ([URL]) -> Void
+    /// Goes on to the next video.
+    public var playNext: @MainActor @Sendable () -> Void
+    /// Each with a `RemoteState.Waiting.id`.
+    public var playWaiting: @MainActor @Sendable (UUID) -> Void
+    public var removeWaiting: @MainActor @Sendable (UUID) -> Void
+    /// One place up (−1) or down (+1).
+    public var moveWaiting: @MainActor @Sendable (UUID, Int) -> Void
+    /// Each with a `RemoteState.Recent.id`.
+    public var playRecent: @MainActor @Sendable (String) -> Void
+    public var removeRecent: @MainActor @Sendable (String) -> Void
+    public var clearRecents: @MainActor @Sendable () -> Void
+    /// From the beginning, after going on from where the video was left.
+    public var startOver: @MainActor @Sendable () -> Void
+    /// How much later than their file says to show the subtitles, in seconds.
+    public var setSubtitleDelay: @MainActor @Sendable (Double) -> Void
 
     public init(openVideo: @escaping @MainActor @Sendable () -> Void = {},
                 playCopiedLink: @escaping @MainActor @Sendable () -> Void = {},
@@ -35,7 +52,27 @@ public struct RemoteActions: Sendable {
                 dismissNotice: @escaping @MainActor @Sendable () -> Void = {},
                 selectAudio: @escaping @MainActor @Sendable (String) -> Void = { _ in },
                 selectSubtitle: @escaping @MainActor @Sendable (String?) -> Void = { _ in },
-                showLog: @escaping @MainActor @Sendable () -> Void = {}) {
+                showLog: @escaping @MainActor @Sendable () -> Void = {},
+                addToUpNext: @escaping @MainActor @Sendable ([URL]) -> Void = { _ in },
+                playNext: @escaping @MainActor @Sendable () -> Void = {},
+                playWaiting: @escaping @MainActor @Sendable (UUID) -> Void = { _ in },
+                removeWaiting: @escaping @MainActor @Sendable (UUID) -> Void = { _ in },
+                moveWaiting: @escaping @MainActor @Sendable (UUID, Int) -> Void = { _, _ in },
+                playRecent: @escaping @MainActor @Sendable (String) -> Void = { _ in },
+                removeRecent: @escaping @MainActor @Sendable (String) -> Void = { _ in },
+                clearRecents: @escaping @MainActor @Sendable () -> Void = {},
+                startOver: @escaping @MainActor @Sendable () -> Void = {},
+                setSubtitleDelay: @escaping @MainActor @Sendable (Double) -> Void = { _ in }) {
+        self.addToUpNext = addToUpNext
+        self.playNext = playNext
+        self.playWaiting = playWaiting
+        self.removeWaiting = removeWaiting
+        self.moveWaiting = moveWaiting
+        self.playRecent = playRecent
+        self.removeRecent = removeRecent
+        self.clearRecents = clearRecents
+        self.startOver = startOver
+        self.setSubtitleDelay = setSubtitleDelay
         self.openVideo = openVideo
         self.playCopiedLink = playCopiedLink
         self.drop = drop
@@ -63,7 +100,9 @@ public struct RemoteView<RoutePicker: View>: View {
     var routePicker: RoutePicker
     /// Off in the menu bar panel, where the popover draws the background, pointer included.
     var drawsBackground: Bool
-    @State private var isDropTarget = false
+    /// Where a drag over the window would land; nil without one.
+    @State private var dropPlace: DropPlace?
+    @State private var height: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(state: RemoteState, artwork: Image? = nil, actions: RemoteActions, drawsBackground: Bool = true,
@@ -76,37 +115,67 @@ public struct RemoteView<RoutePicker: View>: View {
     }
 
     public var body: some View {
+        content
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: state.notice)
+            .frame(width: Self.width)
+            .background {
+                if drawsBackground {
+                    Rectangle().fill(.background)
+                }
+            }
+            .overlay { dropHighlight }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { height = $0 })
+            .onDrop(of: VideoDrop.types, delegate: VideoDrop(place: place(at:), target: $dropPlace, drop: drop))
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             if let notice = state.notice {
-                NoticeBanner(message: notice, dismiss: actions.dismissNotice)
+                NoticeBanner(message: notice, offersStartOver: state.offersStartOver, startOver: actions.startOver,
+                             dismiss: actions.dismissNotice)
                     .transition(.opacity)
             }
             if state.showsWelcome {
                 WelcomeView(done: actions.dismissWelcome)
             } else if state.phase == .idle {
-                DropZone(isTargeted: isDropTarget, openVideo: actions.openVideo, playCopiedLink: actions.playCopiedLink)
+                DropZone(isTargeted: dropPlace != nil, openVideo: actions.openVideo, playCopiedLink: actions.playCopiedLink)
+                if !state.upNext.isEmpty {
+                    UpNextList(state: state, actions: actions)
+                }
+                if !state.recents.isEmpty {
+                    RecentsList(recents: state.recents, actions: actions)
+                }
             } else {
                 NowPlayingCard(state: state, artwork: artwork, actions: actions, routePicker: routePicker)
+                if !state.upNext.isEmpty {
+                    UpNextList(state: state, actions: actions)
+                }
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: state.notice)
-        .frame(width: Self.width)
-        .background {
-            if drawsBackground {
-                Rectangle().fill(.background)
-            }
+    }
+
+    @ViewBuilder private var dropHighlight: some View {
+        // The drop zone highlights itself; while a video is open there are two places to drop
+        // another, and everywhere else the window gets a ring.
+        if let dropPlace, state.canQueue {
+            DropChoice(place: dropPlace)
+        } else if dropPlace != nil, state.showsWelcome || state.phase != .idle {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.tint, lineWidth: 3)
+                .padding(4)
         }
-        .overlay {
-            // The drop zone highlights itself; everywhere else the window gets a ring.
-            if isDropTarget && (state.showsWelcome || state.phase != .idle) {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(.tint, lineWidth: 3)
-                    .padding(4)
-            }
+    }
+
+    /// The lower half of the window lets a video wait, while there's one to wait for.
+    private func place(at location: CGPoint) -> DropPlace {
+        state.canQueue && location.y > height / 2 ? .upNext : .now
+    }
+
+    private func drop(_ urls: [URL], at place: DropPlace) {
+        switch place {
+        case .now: _ = actions.drop(urls)
+        case .upNext: actions.addToUpNext(urls)
         }
-        .dropDestination(for: URL.self) { urls, _ in
-            actions.drop(urls)
-        } isTargeted: { isDropTarget = $0 }
     }
 }
 
@@ -116,6 +185,9 @@ public struct RemoteView<RoutePicker: View>: View {
 /// leaves whatever is playing alone.
 struct NoticeBanner: View {
     var message: String
+    /// The video went on from where it was left: its beginning is a click away.
+    var offersStartOver = false
+    var startOver: () -> Void = {}
     var dismiss: () -> Void
 
     var body: some View {
@@ -127,6 +199,10 @@ struct NoticeBanner: View {
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
+            if offersStartOver {
+                Button("Start Over", action: startOver)
+                    .controlSize(.small)
+            }
             Button(action: dismiss) {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
@@ -251,6 +327,8 @@ struct NowPlayingCard<RoutePicker: View>: View {
     var artwork: Image?
     var actions: RemoteActions
     var routePicker: RoutePicker
+    /// Opened from the subtitles' menu, and stays for trying a few.
+    @State private var showsSubtitleTiming = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -269,6 +347,11 @@ struct NowPlayingCard<RoutePicker: View>: View {
                         .disabled(!state.canControlPlayback)
                 }
                 transport
+                if showsSubtitleTiming, state.canMoveSubtitles {
+                    SubtitleTiming(delay: state.subtitleDelay ?? 0, set: actions.setSubtitleDelay) {
+                        showsSubtitleTiming = false
+                    }
+                }
                 volume
             }
         }
@@ -325,7 +408,9 @@ struct NowPlayingCard<RoutePicker: View>: View {
 
             HStack(spacing: 4) {
                 if state.showsAudioChoices || state.showsSubtitleChoices {
-                    TracksMenu(state: state, selectAudio: actions.selectAudio, selectSubtitle: actions.selectSubtitle)
+                    TracksMenu(state: state, selectAudio: actions.selectAudio, selectSubtitle: actions.selectSubtitle) {
+                        showsSubtitleTiming = true
+                    }
                 }
                 routePicker
                     .frame(width: 32, height: 32)
@@ -512,6 +597,7 @@ struct TracksMenu: View {
     var state: RemoteState
     var selectAudio: @MainActor @Sendable (String) -> Void
     var selectSubtitle: @MainActor @Sendable (String?) -> Void
+    var showTiming: () -> Void
 
     @Environment(\.drawsMenusAsLabels) private var drawsMenusAsLabels
 
@@ -547,6 +633,10 @@ struct TracksMenu: View {
                     ForEach(state.subtitleChoices) { Text($0.name).tag($0.id) }
                 }
                 .pickerStyle(.inline)
+            }
+            if state.canMoveSubtitles {
+                Divider()
+                Button("Subtitle Timing…", action: showTiming)
             }
         } label: {
             label

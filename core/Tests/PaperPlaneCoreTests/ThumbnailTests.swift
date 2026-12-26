@@ -3,7 +3,7 @@ import ImageIO
 import Testing
 @testable import PaperPlaneCore
 
-@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"))
+@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"), .takesTurns)
 struct ThumbnailTests {
     private func size(of jpeg: Data) -> (Int, Int)? {
         guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),

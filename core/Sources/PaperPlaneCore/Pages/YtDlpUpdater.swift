@@ -5,10 +5,12 @@ import os
 public enum YtDlpUpdateError: Error, Equatable {
     /// The latest release's tag isn't a yt-dlp version.
     case notAVersion
-    /// The release's SHA2-256SUMS has no single line for yt-dlp_macos.
+    /// The release's SHA2-256SUMS has no single line for yt-dlp_macos.zip.
     case noDigest
     /// The download doesn't match its line in SHA2-256SUMS.
     case mismatch
+    /// The download holds no yt-dlp that runs.
+    case notAProgram
     case tooLarge
     case status(Int)
 }
@@ -24,12 +26,12 @@ public protocol ReleaseFetching: Sendable {
 }
 
 /// Keeps yt-dlp current (spec §5.3; Milestone 4, decision 4): the latest release's
-/// `yt-dlp_macos`, checked against its `SHA2-256SUMS`, into Application Support, never into the
+/// `yt-dlp_macos.zip`, checked against its `SHA2-256SUMS`, into Application Support, never into the
 /// app. At most once a day, and right after an extraction fails.
 public final class YtDlpUpdater: Sendable {
-    /// The only folder files are fetched from: `<tag>/SHA2-256SUMS` and `<tag>/yt-dlp_macos`.
+    /// The only folder files are fetched from: `<tag>/SHA2-256SUMS` and `<tag>/yt-dlp_macos.zip`.
     public static let releaseBase = URL(string: "https://github.com/yt-dlp/yt-dlp/releases/download/")!
-    static let assetName = "yt-dlp_macos"
+    static let assetName = "yt-dlp_macos.zip"
     static let maximumSize = 200 << 20
     static let checkInterval: TimeInterval = 24 * 60 * 60
     /// After a failed page, a check is only repeated this long after the last.
@@ -123,24 +125,36 @@ public final class YtDlpUpdater: Sendable {
         let files = FileManager.default
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
         try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
-        // A download a quit or a crash cut short.
-        for name in (try? files.contentsOfDirectory(atPath: folder.path)) ?? []
-        where name.hasPrefix(".yt-dlp-") && name.hasSuffix(".download") {
-            try? files.removeItem(at: folder.appendingPathComponent(name))
-        }
+        removeLeftovers()
         let download = try await fetching.download(release.appendingPathComponent(Self.assetName), into: folder,
                                                    limit: Self.maximumSize)
         defer { try? files.removeItem(at: download) } // nothing once it's moved into place
         guard try SHA256Sums.digest(ofFileAt: download) == expected else { throw YtDlpUpdateError.mismatch }
-        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: download.path)
-        // The program first, then its version: a crash between leaves a newer program that says
-        // it's older, which costs at most one more download.
-        guard rename(download.path, folder.appendingPathComponent("yt-dlp").path) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        try Data("\(latest)\n".utf8).write(to: folder.appendingPathComponent("yt-dlp.version"), options: .atomic)
+        let unpacked = folder.appendingPathComponent(".yt-dlp-\(UUID().uuidString).unpacked", isDirectory: true)
+        defer { try? files.removeItem(at: unpacked) } // likewise
+        let unpacking = try await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/ditto"),
+                                                    arguments: ["-x", "-k", download.path, unpacked.path])
+        guard unpacking.status == 0,
+              files.isExecutableFile(atPath: unpacked.appendingPathComponent(YtDlpCopies.executableName).path)
+        else { throw YtDlpUpdateError.notAProgram }
+        let place = copies.folder(for: latest)
+        try? files.removeItem(at: place) // one whose version was never written
+        try files.moveItem(at: unpacked, to: place)
+        // Its version last, all at once: until then the copy that worked still runs.
+        try Data("\(latest)\n".utf8).write(to: copies.updatedVersionFile, options: .atomic)
         Self.log.info("Installed yt-dlp \(latest.description, privacy: .public)")
         return true
+    }
+
+    /// Deletes downloads a quit or a crash cut short, and versions that no longer run. A version
+    /// just replaced stays until the next update, as it may still be looking at a page.
+    private func removeLeftovers() {
+        let files = FileManager.default
+        let kept = [copies.updatedVersionFile.lastPathComponent, copies.updated.flatMap(\.version).map { copies.folder(for: $0).lastPathComponent }]
+        for name in (try? files.contentsOfDirectory(atPath: copies.updatedFolder.path)) ?? []
+        where (name.hasPrefix(".yt-dlp-") || name.hasPrefix("yt-dlp")) && !kept.contains(name) {
+            try? files.removeItem(at: copies.updatedFolder.appendingPathComponent(name))
+        }
     }
 }
 

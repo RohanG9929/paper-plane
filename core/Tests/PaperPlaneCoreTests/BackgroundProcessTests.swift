@@ -15,11 +15,15 @@ struct BackgroundProcessTests {
 
     /// A child that leaves stderr open (here an orphaned sleep) must not hold up the exit.
     @Test func exitIsReportedEvenIfStderrStaysOpen() async throws {
-        let process = try BackgroundProcess(URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", "sleep 30 & exit 3"])
-        let started = ContinuousClock.now
+        let folder = try TestSupport.makeTemporaryDirectory()
+        let process = try BackgroundProcess(URL(fileURLWithPath: "/bin/sh"),
+                                            arguments: ["-c", "sleep 600 & echo $! > child; exit 3"], in: folder)
         let status = await process.waitForExit()
         #expect(status == 3)
-        #expect(ContinuousClock.now - started < TestSupport.promptly(3))
+        // Rather than how long that took, which on a busy machine says nothing: the child was still there.
+        let child = try #require(pid_t(String(contentsOf: folder.appendingPathComponent("child"), encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(kill(child, SIGKILL) == 0)
     }
 
     @Test func signalsReachOnlyALiveProcess() async throws {

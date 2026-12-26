@@ -32,6 +32,12 @@ struct MediaSummaryTests {
         #expect(MediaSummary.text(height: 720, hdr: nil, duration: 10) == "720p · 10 s")
         #expect(MediaSummary.text(height: 480, hdr: nil, duration: nil) == "480p")
         #expect(MediaSummary.text(height: nil, hdr: nil, duration: nil) == "")
+        // Widescreen films, cut to the picture, and an upright video.
+        #expect(MediaSummary.text(width: 1920, height: 818, hdr: nil, duration: nil) == "1080p")
+        #expect(MediaSummary.text(width: 3840, height: 1600, hdr: nil, duration: nil) == "4K")
+        #expect(MediaSummary.text(width: 1080, height: 1920, hdr: nil, duration: nil) == "1080p")
+        #expect(MediaSummary.text(width: 1440, height: 1080, hdr: nil, duration: nil) == "1080p")
+        #expect(MediaSummary.text(width: 640, height: 352, hdr: nil, duration: nil) == "360p")
     }
 }
 

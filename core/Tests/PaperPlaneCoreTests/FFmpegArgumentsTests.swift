@@ -8,7 +8,7 @@ struct FFmpegArgumentsTests {
 
     static let hlsTail = [
         "-max_muxing_queue_size", "4096",
-        "-f", "hls", "-hls_time", "6", "-hls_playlist_type", "event", "-hls_segment_type", "fmp4",
+        "-f", "hls", "-hls_time", "2", "-hls_playlist_type", "event", "-hls_segment_type", "fmp4",
         "-hls_fmp4_init_filename", "init.mp4", "-hls_segment_filename", "/tmp/session/seg_%05d.m4s",
         "-hls_flags", "independent_segments+temp_file", "-start_number", "0", "/tmp/session/index.m3u8",
     ]
@@ -75,8 +75,8 @@ struct FFmpegArgumentsTests {
         let encode = VideoEncode(encoder: .h264, keepHDR: nil, toneMapToSDR: false, bitrate: 8_000_000)
         let args = Self.plan(.encode(encode)).ffmpegArguments(input: Self.movie, start: 0, output: Self.output)
         #expect(args.contains(subsequence: [
-            "-c:v", "h264_videotoolbox", "-profile:v", "high", "-pix_fmt", "yuv420p",
-            "-allow_sw", "1", "-b:v", "8000000", "-force_key_frames", "expr:gte(t,n_forced*6)",
+            "-c:v", "h264_videotoolbox", "-profile:v", "high", "-pix_fmt", "nv12",
+            "-allow_sw", "1", "-prio_speed", "1", "-b:v", "8000000",
         ]))
         #expect(!args.contains("-vf"))
     }
@@ -155,11 +155,26 @@ struct FFmpegArgumentsTests {
         #expect(args.contains(subsequence: ["-map", "0:0"]))
     }
 
-    @Test func noAudioDisablesAudio() {
+    /// AVPlayer never starts a stream with only video, so a silent film gets a silent soundtrack.
+    @Test func aVideoWithNoSoundGetsASilentTrack() {
         let args = Self.plan(.copy(.h264), audio: nil).ffmpegArguments(input: Self.movie, start: 0, output: Self.output)
-        #expect(args.contains("-an"))
-        #expect(!args.contains("-c:a"))
-        #expect(args.filter { $0 == "-map" }.count == 1)
+        #expect(args.contains("anullsrc=channel_layout=stereo:sample_rate=48000"))
+        #expect(args.contains(subsequence: ["-map", "0:0"]) && args.contains(subsequence: ["-map", "1:0"]))
+        #expect(args.contains("-shortest")) // the silence would go on for ever
+        #expect(!args.contains("-an"))
+    }
+
+    /// The TV starts sooner, and skips sooner, with short segments, however the video is made.
+    @Test func segmentsAreShort() {
+        func seconds(_ plan: ConversionPlan, _ input: ResolvedInput) -> String? {
+            let args = plan.ffmpegArguments(input: input, start: 0, output: Self.output)
+            return args.firstIndex(of: "-hls_time").map { args[$0 + 1] }
+        }
+        let encode = VideoEncode(encoder: .h264, keepHDR: nil, toneMapToSDR: false, bitrate: 8_000_000)
+        let web = ResolvedInput(inputs: [.init(url: URL(string: "https://example.com/a.mp4")!)], title: "A")
+        #expect(seconds(Self.plan(.copy(.h264)), Self.movie) == "2")
+        #expect(seconds(Self.plan(.encode(encode)), Self.movie) == "2")
+        #expect(seconds(Self.plan(.copy(.h264)), web) == "2")
     }
 }
 

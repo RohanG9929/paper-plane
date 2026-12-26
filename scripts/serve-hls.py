@@ -7,6 +7,8 @@ has its own server. Prints "PORT <n>" once listening, so callers can pass --port
 import argparse
 import functools
 import http.server
+import re
+import socketserver
 import time
 
 HLS_TYPES = {
@@ -24,12 +26,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def admit(self):
         """Test hooks that act like a site: /status/<code>/… answers with that status,
         /cookie/<name>=<value>/… serves the rest of the path only with that cookie,
-        /redirect/<host:port>/… redirects to the rest of the path on that host, and
-        /hang/<seconds>/… says nothing for that long."""
+        /redirect/<host:port>/… redirects to the rest of the path on that host,
+        /hang/<seconds>/… says nothing for that long, and /ranges/<longest>/… answers a Range as
+        SimpleHTTPRequestHandler doesn't, refusing one for more bytes than that."""
         if self.server.log:
             with open(self.server.log, "a") as log:
                 log.write(f"{self.headers.get('Host')} {self.path} cookie={self.headers.get('Cookie')}"
-                          f" authorization={self.headers.get('Authorization')}\n")
+                          f" authorization={self.headers.get('Authorization')}"
+                          + (f" range={self.headers.get('Range')}" if self.path.startswith("/ranges/") else "") + "\n")
         parts = self.path.split("/", 3)  # "", hook, argument, rest
         if len(parts) >= 3 and parts[1] == "redirect":
             self.send_response(302)
@@ -38,6 +42,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return False
         if len(parts) >= 3 and parts[1] == "hang":
             time.sleep(float(parts[2]))
+            return False
+        if len(parts) >= 4 and parts[1] == "ranges":
+            self.send_range(int(parts[2]), "/" + parts[3])
             return False
         if len(parts) >= 3 and parts[1] == "status":
             self.send_error(int(parts[2]))
@@ -49,6 +56,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return False
             self.path = "/" + (parts[3] if len(parts) > 3 else "")
         return True
+
+    def send_range(self, longest, path):
+        try:
+            with open(self.translate_path(path), "rb") as file:
+                body = file.read()
+        except OSError:
+            self.send_error(404)
+            return
+        asked = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "")
+        first = int(asked[1]) if asked else 0
+        last = min(int(asked[2]) if asked and asked[2] else len(body) - 1, len(body) - 1)
+        if not asked or first > last or last - first + 1 > longest:
+            self.send_error(416)
+            return
+        self.send_response(206)
+        self.send_header("Content-Type", self.guess_type(path))
+        self.send_header("Content-Range", f"bytes {first}-{last}/{len(body)}")
+        self.send_header("Content-Length", str(last - first + 1))
+        self.end_headers()
+        self.wfile.write(body[first:last + 1])
 
     def do_GET(self):
         if self.admit():
@@ -63,6 +90,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             super().log_message(format, *args)
 
 
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        """Python's own also looks up the address's name, which nothing here needs, and which on
+        GitHub's Macs takes half a minute for 127.0.0.1."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory")
@@ -73,7 +108,7 @@ def main():
     options = parser.parse_args()
 
     handler = functools.partial(Handler, directory=options.directory)
-    server = http.server.ThreadingHTTPServer((options.bind, options.port), handler)
+    server = Server((options.bind, options.port), handler)
     server.verbose = options.verbose
     server.log = options.log
     print(f"PORT {server.server_address[1]}", flush=True)

@@ -36,22 +36,31 @@ struct YtDlpCopiesTests {
         return (bundle, helpers, resources, updated)
     }
 
-    func place(in folder: URL, version: String?) throws {
-        let executable = folder.appendingPathComponent("yt-dlp")
+    func placeProgram(at executable: URL) throws {
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "#!/bin/sh\n".write(to: executable, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
-        if let version {
-            try "\(version)\n".write(to: folder.appendingPathComponent("yt-dlp.version"), atomically: true, encoding: .utf8)
-        }
     }
 
-    /// The shipped copy: its executable among the helpers, its version among the resources.
+    /// The updater's copy: a folder for the version, and the file that says to run it.
+    @discardableResult
+    func placeUpdated(in folder: URL, version: String) throws -> URL {
+        let executable = folder.appendingPathComponent("yt-dlp-\(version)/yt-dlp_macos")
+        try placeProgram(at: executable)
+        try "\(version)\n".write(to: folder.appendingPathComponent("yt-dlp.version"), atomically: true, encoding: .utf8)
+        return executable
+    }
+
+    /// The shipped copy: its folder and its version among the resources.
     func placeShipped(_ f: (bundle: URL, helpers: URL, resources: URL, updated: URL), version: String?) throws {
-        let helpers = f.helpers
-        try place(in: helpers, version: nil)
+        try placeProgram(at: shippedProgram(f))
         if let version {
             try "\(version)\n".write(to: f.resources.appendingPathComponent("yt-dlp.version"), atomically: true, encoding: .utf8)
         }
+    }
+
+    func shippedProgram(_ f: (bundle: URL, helpers: URL, resources: URL, updated: URL)) -> URL {
+        f.resources.appendingPathComponent("yt-dlp/yt-dlp_macos")
     }
 
     func copies(_ f: (bundle: URL, helpers: URL, resources: URL, updated: URL), fallsBack: Bool = false,
@@ -63,49 +72,58 @@ struct YtDlpCopiesTests {
     @Test func theNewerCopyRuns() throws {
         let f = try folders()
         try placeShipped(f, version: "2026.10.09")
-        try place(in: f.updated, version: "2026.10.12")
-        #expect(copies(f).current()?.executable == f.updated.appendingPathComponent("yt-dlp"))
+        let updated = try placeUpdated(in: f.updated, version: "2026.10.12")
+        #expect(copies(f).current()?.executable == updated)
         #expect(copies(f).current()?.version == YtDlpVersion("2026.10.12"))
         // An app updated since: its own copy is newer than the one downloaded before.
         try "2026.11.01".write(to: f.resources.appendingPathComponent("yt-dlp.version"), atomically: true, encoding: .utf8)
-        #expect(copies(f).current()?.executable == f.helpers.appendingPathComponent("yt-dlp"))
+        #expect(copies(f).current()?.executable == shippedProgram(f))
         // The same version: the one inside the app.
-        try "2026.11.01".write(to: f.updated.appendingPathComponent("yt-dlp.version"), atomically: true, encoding: .utf8)
-        #expect(copies(f).current()?.executable == f.helpers.appendingPathComponent("yt-dlp"))
+        try placeUpdated(in: f.updated, version: "2026.11.01")
+        #expect(copies(f).current()?.executable == shippedProgram(f))
     }
 
     @Test func theUpdatedCopyRunsWhenTheBundleHasNone() throws {
         let f = try folders()
         #expect(copies(f).current() == nil)
-        try place(in: f.updated, version: "2026.10.12")
-        #expect(copies(f).current()?.executable == f.updated.appendingPathComponent("yt-dlp"))
+        let updated = try placeUpdated(in: f.updated, version: "2026.10.12")
+        #expect(copies(f).current()?.executable == updated)
         try placeShipped(f, version: "2026.10.01")
-        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: f.updated.appendingPathComponent("yt-dlp").path)
-        #expect(copies(f).current()?.executable == f.helpers.appendingPathComponent("yt-dlp"), "not executable: not a copy")
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: updated.path)
+        #expect(copies(f).current()?.executable == shippedProgram(f), "not executable: not a copy")
+    }
+
+    /// Earlier versions of the app kept yt-dlp as a single file, with no folder for its version.
+    @Test func theSingleFileOfEarlierVersionsIsLeftAlone() throws {
+        let f = try folders()
+        try placeProgram(at: f.updated.appendingPathComponent("yt-dlp"))
+        try "2026.12.01".write(to: f.updated.appendingPathComponent("yt-dlp.version"), atomically: true, encoding: .utf8)
+        #expect(copies(f).current() == nil)
+        try placeShipped(f, version: "2026.10.01")
+        #expect(copies(f).current()?.executable == shippedProgram(f))
     }
 
     /// As for ffmpeg: a release never runs whatever happens to be installed under that name.
     @Test func onlyADevelopmentBuildFallsBackToAnInstalledYtDlp() throws {
         let f = try folders()
         let installed = try TestSupport.makeTemporaryDirectory()
-        try place(in: installed, version: nil)
+        try placeProgram(at: installed.appendingPathComponent("yt-dlp"))
         #expect(copies(f, fallsBack: false, environment: ["PATH": installed.path]).current() == nil)
         #expect(copies(f, fallsBack: true, environment: ["PATH": installed.path]).current()?.executable
             == installed.appendingPathComponent("yt-dlp"))
         #expect(copies(f, fallsBack: true, environment: [:], fallbackFolders: [installed.path]).current()?.executable
             == installed.appendingPathComponent("yt-dlp"))
-        try place(in: f.updated, version: "2026.10.12")
-        #expect(copies(f, fallsBack: true, environment: ["PATH": installed.path]).current()?.executable
-            == f.updated.appendingPathComponent("yt-dlp"), "the app's own copies come first")
+        let updated = try placeUpdated(in: f.updated, version: "2026.10.12")
+        #expect(copies(f, fallsBack: true, environment: ["PATH": installed.path]).current()?.executable == updated, "the app's own copies come first")
     }
 
     @Test func aCopyWithoutItsVersionLosesToOneWithIt() throws {
         let f = try folders()
         try placeShipped(f, version: nil)
-        try place(in: f.updated, version: "2026.01.01")
-        #expect(copies(f).current()?.executable == f.updated.appendingPathComponent("yt-dlp"))
+        let updated = try placeUpdated(in: f.updated, version: "2026.01.01")
+        #expect(copies(f).current()?.executable == updated)
         try FileManager.default.removeItem(at: f.updated.appendingPathComponent("yt-dlp.version"))
-        #expect(copies(f).current()?.executable == f.helpers.appendingPathComponent("yt-dlp"))
+        #expect(copies(f).current()?.executable == shippedProgram(f))
         #expect(copies(f).current()?.version == nil)
     }
 

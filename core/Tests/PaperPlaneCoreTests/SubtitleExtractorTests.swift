@@ -12,7 +12,7 @@ struct SubtitleDecodingTests {
     }
 }
 
-@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"))
+@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"), .takesTurns)
 struct SubtitleExtractorTests {
     @Test func convertsEmbeddedAndSidecarSubtitlesToWebVTT() async throws {
         let folder = try TestSupport.makeTemporaryDirectory()
@@ -37,7 +37,8 @@ struct SubtitleExtractorTests {
         #expect(Set(files.keys) == ["track-0-2", "file-Clip: Été.fr.srt"])
         let embedded = try String(contentsOf: try #require(files["track-0-2"]), encoding: .utf8)
         #expect(embedded.hasPrefix("WEBVTT"))
-        #expect(embedded.contains("00:01.000 --> 00:04.000\nPaper Plane test subtitle one"))
+        // (Some ffmpegs write the test clip a few milliseconds late.)
+        #expect(embedded.contains(/00:01\.00\d --> 00:04\.00\d\nPaper Plane test subtitle one/))
         let french = try String(contentsOf: try #require(files["file-Clip: Été.fr.srt"]), encoding: .utf8)
         #expect(french.contains("00:02.000 --> 00:03.500\nÉté"))
         // The UTF-8 copy made for ffmpeg is gone.

@@ -171,7 +171,7 @@ These rows need the owner at the TV or in their own browser.
 
 | # | Check | Expected | Result |
 |---|---|---|---|
-| Y1 | In Chrome, play a YouTube video (for example Big Buck Bunny) and click the paper plane | The popup or the click sends it; the remote says "Getting your video ready…" with the video's own title; choose the Sony; it plays from where the browser was, and the browser's video pauses. If the remote says YouTube needs Deno, run `brew install deno` and try again; note any other message | Needs the owner at the TV |
+| Y1 | In Chrome, play a YouTube video (for example Big Buck Bunny) and click the paper plane | The popup or the click sends it; the remote says "Getting your video ready…" with the video's own title; choose the Sony; it plays from where the browser was, and the browser's video pauses. Deno ships with the app, so nothing needs installing; note any message | Needs the owner at the TV |
 | Y2 | Watch Y1 for ten minutes, then seek far ahead and back | No stalls; "Moving to…", then the TV plays from there. Stalls would mean YouTube throttles one long request (chunked requests are deferred in the Milestone 4 decisions) | Needs the owner at the TV |
 | Y3 | A YouTube live stream | The remote shows "Live"; the TV plays it live | Needs the owner at the TV |
 | Y4 | A video that needs you signed in (age-restricted, or a members' video you can watch), signed in to YouTube in Chrome | It plays: the browser's cookie reached yt-dlp. In a private window, signed out, the remote names YouTube's reason instead | Needs the owner in their browser |
@@ -206,3 +206,33 @@ These rows have **not** been run on the Sony. Each needs the owner at the TV or 
 | W5 | W4 on a page with no video (any article), then "Try this page" | The remote says Paper Plane didn't find a video there, or couldn't get one, instead of staying on "Getting your video ready…". Note the exact message | Needs the owner in their browser |
 | W6 | A DASH stream protected by DRM (a paid streaming site's `.mpd`; no test file can be made that the TV has a key for) | The remote says "This video is protected, so Paper Plane can't play it." soon after the click. It must not hang on "Getting your video ready…" or put a green or noisy picture on the TV | Needs the owner at the TV |
 | W7 | Y1 (a YouTube video) again, now that the button's page path is shared with other sites | Still plays, signed in as the browser is | Needs the owner at the TV |
+
+## Resume, Up Next and speed
+
+Checked on a Mac on 2026-12-25, with no TV: the core, interface and extension tests, a Release build, a public YouTube video looked up with the bundled yt-dlp and Deno, `scripts/measure-speed.sh`, and the bridge, extension and quit checks against that build.
+
+Some of these were run on the Sony on 2026-12-26 with a script pressing the remote's buttons, going by the position the TV reported: nobody checked the picture and sound except where it says so. The sound and YouTube fixes below were run on it later that day, with the owner watching.
+
+| # | Check | Expected | Result |
+|---|---|---|---|
+| R1 | Play an H.264 MKV, then jump far ahead, back, and press skip five times quickly | Each jump plays within a second or two, from the right moment; the quick presses make one jump. Never a flash of the picture from before that moment | Skips land where asked, typically 2–4 s after the press. 2 s segments were a little quicker than 6 s ones (median 2.4 s against 3.0 s over 32 skips each). A skip past what the TV knew of used to land short; it takes a new session now. The owner heard the sound run ahead of the picture: see below |
+| R2 | Stop a film part-way, quit Paper Plane, open it again and choose the film from Recently Played | It carries on from where it stopped, with the same audio and subtitles; Start Over goes to the beginning | Resumes where it stopped ("Resumed from 2:32") |
+| R3 | Drop three short videos at once and let them play out | Each follows the last by itself, and the TV stays connected between them | The next video never started: a TV that has played one out closes its AirPlay session. Videos now end 0.4 s early, and three in a row played by themselves |
+| R4 | Play `S01E01` from a folder of episodes to its end | `S01E02` follows | As R3 |
+| R5 | With subtitles on, move them later, then earlier | The words move by that much and the film keeps its place | Needs the owner at the TV |
+| R6 | A 4K VP9 or AV1 file with no sound | It plays without stalling | Needs the owner at the TV |
+| R7 | A web video for ten minutes on Wi-Fi, with a few skips | No stalls | Needs the owner at the TV |
+| R8 | Y1 in Edge, Arc and Vivaldi | As Y1 | Needs the owner at the TV |
+
+### Sound ahead of the picture, and YouTube getting stuck
+
+Found on 2026-12-26, on the Sony and then with a Mac standing in for it:
+
+- **Sound.** The Sony starts the first sound and the first picture it gets together, whatever their timestamps say. After a resume or a long skip, copied video began at the keyframe before the place asked for, and sound that was converted or came as a separate file (YouTube's) began at the place itself: up to 5 s out. From 60 random places in real files they now begin within 0.03 s of each other.
+- **YouTube's speed.** YouTube sends a whole-file request at about 0.8 MB/s and 10 MB ranges at 14–18 MB/s. The slow one kept the Wi-Fi busy while the TV fetched: with a steady 1 MB/s download alongside, about a third of the packets to the TV were sent again and it never started. The app now asks for as much at a time as yt-dlp says. Ready after a long skip: 0.5–1.4 s over 17 skips in three videos, against 4.5–12 s.
+- **Running out.** The TV reads a growing playlist again only every 4–10 s, and takes the end of what it knows for the end of the video. It now gets at least 12 s to start with, or what a slow site manages in 15 s, and if it stops all the same a new session starts there.
+
+| # | Check | Expected | Result |
+|---|---|---|---|
+| R9 | Resume a film part-way, then a YouTube video; skip a long way in each | Lips and voices match each time | **Works.** The owner confirmed the sound |
+| R10 | Start a YouTube video three times, with long skips | It never gets stuck; it plays within a few seconds | **Works**, in two videos started once each: playing 5.1 and 5.4 s after the TV was chosen or the video was ready, and 2.1–4.3 s after each of six long skips |

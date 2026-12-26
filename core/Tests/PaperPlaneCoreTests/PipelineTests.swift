@@ -4,7 +4,7 @@ import Testing
 @testable import PaperPlaneCore
 
 /// End to end: probe → plan → ffmpeg → HLS served over HTTP → Apple's player says it's playable.
-@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"))
+@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"), .takesTurns)
 struct PipelineTests {
     struct Case: Sendable, CustomTestStringConvertible {
         var file: String
@@ -26,7 +26,7 @@ struct PipelineTests {
         Case(file: "mpeg2_dts_51.mkv", video: .h264, audio: .eac3, channels: 6),
         Case(file: "h264_flac_71.mkv", video: .h264, audio: .eac3, channels: 6),
         Case(file: "h264_10bit_aac.mkv", video: .h264, audio: .aac, channels: 2),
-        Case(file: "h264_noaudio.mkv", video: .h264, audio: nil),
+        Case(file: "h264_noaudio.mkv", video: .h264, audio: .aac, channels: 2), // silence
         Case(file: "h264_coverart.mkv", video: .h264, audio: .aac, channels: 2),
         Case(file: "h264_multiaudio.mkv", video: .h264, audio: .ac3, channels: 6),
         Case(file: "Movie: Part 1 (Director's Cut) é.mp4", video: .h264, audio: .aac, channels: 2),

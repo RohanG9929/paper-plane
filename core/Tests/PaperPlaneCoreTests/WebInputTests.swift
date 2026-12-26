@@ -5,7 +5,7 @@ import Testing
 /// Streams from the browser (spec §5.3): served locally by scripts/serve-hls.py, whose
 /// `/cookie/<name>=<value>/…` paths need that cookie and `/status/<code>/…` paths answer with
 /// that status, as a site would.
-@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"))
+@Suite(.enabled(if: TestSupport.hasMedia, "Needs ffmpeg (brew install ffmpeg) and scripts/make-test-media.sh"), .takesTurns)
 struct WebInputTests {
     static func web(_ url: URL, cookie: String? = nil) -> ResolvedInput {
         ResolvedInput(inputs: [.init(url: url, headers: cookie.map { ["Cookie": $0] } ?? [:])], title: "Web")
@@ -102,16 +102,17 @@ struct WebInputTests {
 
     /// A DASH manifest of CENC-encrypted video has no key to give ffmpeg, which would copy the
     /// samples through as noise: the probe refuses it, at once.
-    @Test(.enabled("Needs an ffmpeg built with libxml2 (DASH)") { await TestSupport.ffmpegHasDemuxer("dash") },
-          .timeLimit(.minutes(1)))
+    @Test(.enabled("Needs an ffmpeg built with libxml2 (DASH)") { await TestSupport.ffmpegHasDemuxer("dash") })
     func anEncryptedDashStreamIsRefusedAtOnce() async throws {
         let tools = try #require(TestSupport.tools)
         let server = try await HLSServer(directory: try await Self.makeDASH(encrypted: true))
         defer { server.stop() }
         let input = ResolvedInput(inputs: [.init(url: server.url("index.mpd"), manifest: .dash)], title: "Web")
+        let asked = ContinuousClock.now
         await #expect(throws: MediaProbeError.protectedContent) {
             try await MediaProbe(tools: tools).probe(input)
         }
+        #expect(ContinuousClock.now - asked < .seconds(30))
     }
 
     /// Spec §6: a site that refuses the stream (an expired link or a missing cookie).

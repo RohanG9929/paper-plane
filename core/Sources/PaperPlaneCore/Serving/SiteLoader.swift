@@ -102,7 +102,7 @@ actor SiteLoader {
     static let playlistLifetime = Duration.seconds(600)
 
     nonisolated let session = SharedSession()
-    private let traffic: TVTraffic
+    nonisolated let traffic: TVTraffic
     /// The request for an address, once it has passed the proxy's checks; nil if it doesn't.
     private let request: @Sendable (URL, Int, String?) async -> URLRequest?
     private var entries: [Key: Entry] = [:]
@@ -286,6 +286,14 @@ actor SiteLoader {
         guard let lastFetch else { return }
         let gap = min(max(lastFetch.took * 3, .seconds(1)), .seconds(4))
         while traffic.isRelaxed, ContinuousClock.now < lastFetch.ended + gap, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// With plenty converted, waits up to `gap` before asking for more.
+    nonisolated func leaveAGap(of gap: Duration) async {
+        let until = ContinuousClock.now + gap
+        while traffic.isRelaxed, ContinuousClock.now < until, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(100))
         }
     }

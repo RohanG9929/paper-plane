@@ -14,6 +14,7 @@ enum YtDlpFixtures {
      "requested_formats": [
       {"format_id": "137", "url": "https://rr3---sn-q4fl6nds.googlevideo.com/videoplayback?expire=1760000000&itag=137&sig=AAA",
        "protocol": "https", "vcodec": "avc1.640028", "acodec": "none", "height": 1080, "ext": "mp4",
+       "downloader_options": {"http_chunk_size": 10485760},
        "http_headers": {"User-Agent": "\(agent)", "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                         "Accept-Language": "en-us,en;q=0.5", "Sec-Fetch-Mode": "navigate"}},
       {"format_id": "140", "url": "https://rr3---sn-q4fl6nds.googlevideo.com/videoplayback?expire=1760000000&itag=140&sig=BBB",
@@ -93,6 +94,7 @@ struct YtDlpOutputTests {
             "https://rr3---sn-q4fl6nds.googlevideo.com/videoplayback?expire=1760000000&itag=140&sig=BBB",
         ])
         #expect(resolved.input.inputs.allSatisfy { $0.manifest == .none })
+        #expect(resolved.input.inputs.map(\.chunkSize) == [10_485_760, nil]) // as yt-dlp says for each
         #expect(resolved.input.page == page)
         #expect(resolved.startTime == nil)
     }

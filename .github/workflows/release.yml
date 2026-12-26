@@ -52,11 +52,14 @@ jobs:
       - name: Fetch the yt-dlp the app ships
         run: scripts/fetch-yt-dlp.sh
 
+      - name: Fetch the Deno the app ships
+        run: scripts/fetch-deno.sh
+
       - name: Install the extension's dependencies
         working-directory: extension
         run: npm ci --ignore-scripts
 
-      # Tests the extension, builds the app in Release with ffmpeg and yt-dlp inside, checks that
+      # Tests the extension, builds the app in Release with ffmpeg, yt-dlp and Deno inside, checks that
       # everything is there, and writes the dmg, the zips and SHA256SUMS to build/release/.
       - name: Build the release
         run: scripts/make-release.sh
@@ -72,4 +75,4 @@ jobs:
           body: |
             Open the `.dmg` and drag Paper Plane to Applications. The first time, macOS will say it can't check the app, because this release isn't signed with an Apple Developer ID yet: right-click Paper Plane in Applications and choose Open, or go to System Settings → Privacy & Security and click Open Anyway.
 
-            `SHA256SUMS` lists each file's checksum. The extension zip is for Chrome and Brave: see the README.
+            `SHA256SUMS` lists each file's checksum. The extension zip is for Chrome, Brave, Edge, Arc and Vivaldi: see the README.

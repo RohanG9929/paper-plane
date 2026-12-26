@@ -16,11 +16,14 @@ public struct ResolvedInput: Equatable, Sendable {
         public var headers: [String: String]
         /// Whether the input is an HLS playlist or a DASH manifest, rather than a video file.
         public var manifest: ManifestKind
+        /// How many bytes to ask the site for at a time, where it slows down longer requests.
+        public var chunkSize: Int?
 
-        public init(url: URL, headers: [String: String] = [:], manifest: ManifestKind = .none) {
+        public init(url: URL, headers: [String: String] = [:], manifest: ManifestKind = .none, chunkSize: Int? = nil) {
             self.url = url
             self.headers = headers
             self.manifest = manifest
+            self.chunkSize = chunkSize
         }
 
         /// What to pass to ffmpeg's `-i`: a plain path for files, the full URL otherwise.

@@ -9,10 +9,16 @@ public final class TVTraffic: Sendable {
     /// Downloads never hold longer than this at a time, and then go on for at least `rest`, so a TV
     /// that stops part-way through a segment, or never stops asking, can't stop the conversion too.
     private let longestHold: Duration
+    /// The same while there's enough converted to go on with (`hasSpare`). With a download under way
+    /// a third of what's sent to the TV can get lost, and a segment then never arrives.
+    private let longestHoldWithSpare: Duration
     private let rest: Duration
     /// How long downloads go on holding after a fetch: a skip on the TV is several, one after
     /// another.
     private let linger: Duration
+    /// After holding for the TV's own fetches, downloads go on for at least this many times as long:
+    /// a TV asks every couple of seconds, and a site barely fast enough mustn't fall behind for it.
+    private static let goesOnFor = 3
 
     struct Download: Sendable {
         var hold: @Sendable () -> Void
@@ -25,21 +31,26 @@ public final class TVTraffic: Sendable {
         /// Counts the holds and the fetches, so a late timer doesn't end a newer hold.
         var hold = 0
         var fetch = 0
-        /// No holding before this, after a hold that ran into its limit.
+        var heldSince = ContinuousClock.now
+        /// No holding before this, unless a fetch is expected.
         var restsUntil = ContinuousClock.now
+        /// No holding at all before this, after a hold that ran into its limit.
+        var limitedUntil = ContinuousClock.now
         var isRelaxed = false
+        var hasSpare = false
         var downloads: [UUID: Download] = [:]
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     public convenience init() {
-        self.init(linger: .milliseconds(700), longestHold: .seconds(3), rest: .seconds(3))
+        self.init(linger: .milliseconds(700), longestHold: .seconds(3), longestHoldWithSpare: .seconds(20), rest: .seconds(3))
     }
 
-    init(linger: Duration, longestHold: Duration, rest: Duration) {
+    init(linger: Duration, longestHold: Duration, longestHoldWithSpare: Duration? = nil, rest: Duration) {
         self.linger = linger
         self.longestHold = longestHold
+        self.longestHoldWithSpare = longestHoldWithSpare ?? longestHold
         self.rest = rest
     }
 
@@ -49,10 +60,18 @@ public final class TVTraffic: Sendable {
         set { state.withLock { $0.isRelaxed = newValue } }
     }
 
+    /// Whether the TV has enough to go on with, for now, if the download waits.
+    public var hasSpare: Bool {
+        get { state.withLock { $0.hasSpare } }
+        set { state.withLock { $0.hasSpare = newValue } }
+    }
+
     /// The TV is about to fetch: a video is starting, or moving to another place. Its first
     /// packets are the ones a busy download loses, and each lost one costs it seconds.
     public func expectFetch() {
-        beginHold { _ in }
+        beginHold { state in
+            state.restsUntil = min(state.restsUntil, state.limitedUntil)
+        }
     }
 
     /// The TV asked for a file.
@@ -68,16 +87,23 @@ public final class TVTraffic: Sendable {
             change(&state)
             guard !state.isHolding, ContinuousClock.now >= state.restsUntil else { return nil }
             state.isHolding = true
+            state.heldSince = .now
             state.hold += 1
             return (state.hold, Array(state.downloads.values))
         }
         guard let started else { return }
         started.downloads.forEach { $0.hold() }
+        let began = ContinuousClock.now
         Task {
             try? await Task.sleep(for: longestHold)
+            while hasSpare, state.withLock({ $0.isHolding && $0.hold == started.hold }),
+                  ContinuousClock.now < began + longestHoldWithSpare {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
             release { state in
                 guard state.isHolding, state.hold == started.hold else { return false }
-                state.restsUntil = .now + rest
+                state.limitedUntil = .now + rest
+                state.restsUntil = state.limitedUntil
                 return true
             }
         }
@@ -92,7 +118,11 @@ public final class TVTraffic: Sendable {
         guard let last else { return }
         Task {
             try? await Task.sleep(for: linger)
-            release { $0.fetches == 0 && $0.fetch == last }
+            release { state in
+                guard state.fetches == 0, state.fetch == last else { return false }
+                state.restsUntil = .now + (.now - state.heldSince) * Self.goesOnFor
+                return true
+            }
         }
     }
 

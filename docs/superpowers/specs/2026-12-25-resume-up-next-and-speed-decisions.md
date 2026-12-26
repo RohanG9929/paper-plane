@@ -14,10 +14,10 @@
 
 5. **Skips settle for 0.18 s**, so a burst of presses makes one jump.
 6. **A copied local file starts from the keyframe before the jump** and says where to begin. At most 30 s and 48 MB may come before that point.
-7. **Two segments are enough to start.** Encoded and web video use 2 s segments; copied local files keep 6 s.
+7. **Twelve seconds of video are enough to start**, or less after 1.5 s if it's made faster than it plays. Segments are 2 s for everything; a copied video is only cut at its own keyframes.
 8. **Decoding stays in software.** Reaching a jump point took about twice as long with the hardware decoder. Encoding uses the hardware.
 9. **Videos with no sound get a silent track.** Without one, the silent 4K test clip never started.
-10. **Downloads get time when the TV is busy.** After the proxy holds a download back for the TV, it lets it run at least three times as long.
+10. **Downloads get time when the TV is busy.** After the proxy holds a download back for the TV, it lets it run at least three times as long. With 12 s in hand a hold can last 20 s, otherwise 3 s. What the TV fetches has video priority on the Wi-Fi.
 
 Seconds until the player is ready, on one Mac with the same clips:
 
@@ -35,3 +35,13 @@ These leave out the TV's own time to fetch and show the picture.
 11. **yt-dlp ships as a folder, not one file.** The single file unpacked itself on every run, 4 to 7 s each time; the folder takes about 0.25 s after its first run.
 12. **Deno ships with the app**, pinned and checked against a SHA-256. It keeps its own entitlements, which its JIT needs. The app grows to about 267 MB.
 13. **Edge, Arc and Vivaldi reuse the extension.** Firefox and Safari are left for later, at the owner's request.
+
+## On the TV
+
+What the Sony showed (docs/sony-test-results.md, "Resume, Up Next and speed"):
+
+14. **Sound and picture begin together in every session.** The keyframe a copied video will start on is found first, by the same seek, and the sound is lined up with it. Only a film whose sound is copied from the same file can skip that step.
+15. **YouTube is asked for 10 MB at a time**, as yt-dlp's `http_chunk_size` says (Milestone 4 had put this off). The proxy follows the redirects itself, each through the same checks, and keeps the first megabyte from each place it asked for, since ffprobe and ffmpeg read the same places one after another.
+16. **A video ends 0.4 s early**, so the TV's AirPlay session is still open for the next one.
+17. **Skips stay within what the TV knows of.** Past that a new session starts.
+18. **A TV that ran out is started again** where it stopped, once it had got going: just after a skip it reports the beginning of the session too.

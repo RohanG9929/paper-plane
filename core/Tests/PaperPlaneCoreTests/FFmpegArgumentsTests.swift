@@ -8,7 +8,7 @@ struct FFmpegArgumentsTests {
 
     static let hlsTail = [
         "-max_muxing_queue_size", "4096",
-        "-f", "hls", "-hls_time", "6", "-hls_playlist_type", "event", "-hls_segment_type", "fmp4",
+        "-f", "hls", "-hls_time", "2", "-hls_playlist_type", "event", "-hls_segment_type", "fmp4",
         "-hls_fmp4_init_filename", "init.mp4", "-hls_segment_filename", "/tmp/session/seg_%05d.m4s",
         "-hls_flags", "independent_segments+temp_file", "-start_number", "0", "/tmp/session/index.m3u8",
     ]
@@ -164,16 +164,15 @@ struct FFmpegArgumentsTests {
         #expect(!args.contains("-an"))
     }
 
-    /// Short segments where each takes a while to make or fetch, so the TV can start on the first;
-    /// long ones where they're copied from this Mac's disk in no time.
-    @Test func segmentsAreShortWhereTheyreSlow() {
+    /// The TV starts sooner, and skips sooner, with short segments, however the video is made.
+    @Test func segmentsAreShort() {
         func seconds(_ plan: ConversionPlan, _ input: ResolvedInput) -> String? {
             let args = plan.ffmpegArguments(input: input, start: 0, output: Self.output)
             return args.firstIndex(of: "-hls_time").map { args[$0 + 1] }
         }
         let encode = VideoEncode(encoder: .h264, keepHDR: nil, toneMapToSDR: false, bitrate: 8_000_000)
         let web = ResolvedInput(inputs: [.init(url: URL(string: "https://example.com/a.mp4")!)], title: "A")
-        #expect(seconds(Self.plan(.copy(.h264)), Self.movie) == "6")
+        #expect(seconds(Self.plan(.copy(.h264)), Self.movie) == "2")
         #expect(seconds(Self.plan(.encode(encode)), Self.movie) == "2")
         #expect(seconds(Self.plan(.copy(.h264)), web) == "2")
     }

@@ -165,6 +165,30 @@ extension PlaybackController {
 
     // MARK: - The end
 
+    /// How long before its end a video is ended.
+    static let endsEarly = 0.4
+
+    /// Ends the video a moment before its end. A TV that has played one out closes its AirPlay
+    /// session, and a video handed over just then never starts (docs/sony-test-results.md,
+    /// "Resume, Up Next and speed", row R3). Held on its last moment, the TV takes the next one as
+    /// it would in the middle of a film.
+    func endIfDue() {
+        guard ending == nil, phase == .onTV, !isPaused, !hasEnded, loading == nil, conversionFinished, let stream,
+              let last = segments.last?.end
+        else { return }
+        let end = min(stream.session.offset + last, duration ?? .infinity)
+        guard end - movieTime < 1.2 else { return }
+        ending = Task {
+            try? await Task.sleep(for: .seconds(max(end - movieTime - Self.endsEarly, 0)))
+            guard !Task.isCancelled else { return }
+            ending = nil
+            // Unless it was paused, or moved elsewhere, meanwhile.
+            guard self.stream === stream, phase == .onTV, !isPaused, loading == nil, end - movieTime < 1.2 else { return }
+            player.pause()
+            reachedEnd()
+        }
+    }
+
     /// The video has played to its end: what's next starts, if there's anything. The TV and its
     /// AirPlay route stay.
     func reachedEnd() {
@@ -179,8 +203,38 @@ extension PlaybackController {
     /// AVPlayer stops by itself at the end. Over AirPlay it might not say why, so a stop there that
     /// nobody asked for counts too.
     func stoppedByItself() {
-        guard phase == .onTV, !userPaused, conversionFinished, let duration, duration - movieTime < 1.5 else { return }
-        reachedEnd()
+        guard phase == .onTV, !userPaused else { return }
+        if conversionFinished, let duration, duration - movieTime < 1.5 {
+            reachedEnd()
+        } else {
+            ranDry()
+        }
+    }
+
+    /// The player says it has played to the end, which over AirPlay may only be the end of what the
+    /// TV knew of.
+    func playedOut() {
+        if conversionFinished || isLive {
+            reachedEnd()
+        } else {
+            ranDry()
+        }
+    }
+
+    /// A TV that has played all it knows of a video still on its way takes that for the end and
+    /// stops, and playing on doesn't move it: a new session starts there, once it has enough.
+    func ranDry() {
+        guard phase == .onTV, !userPaused, !hasEnded, !stoppedPartWay, loading == nil,
+              Self.hasRunOut(at: movieTime, listedEnd: listedEnd, duration: isLive ? nil : duration)
+        else { return }
+        log.info("The TV ran out at \(self.movieTime), converted to \(self.convertedEnd ?? 0)")
+        restart(at: isLive ? nil : movieTime, loading: "Waiting for more of the video…")
+    }
+
+    /// Whether a TV stopped at `time` had played all it knew of, short of the video's own end.
+    static func hasRunOut(at time: Double, listedEnd: Double?, duration: Double?) -> Bool {
+        guard let listedEnd else { return false }
+        return listedEnd - time < 2 && (duration ?? .infinity) - time > 1.5
     }
 
     // MARK: - Getting the next one ready

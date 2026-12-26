@@ -512,6 +512,7 @@ struct PlaybackControllerMediaTests {
     @Test func seekingOutsideTheSessionStartsANewOneThere() async throws {
         let controller = try await playingController()
         let first = try #require(controller.stream)
+        await Self.playerKnowsTheEnd(controller)
         controller.seek(toMovieTime: 4)
         #expect(controller.stream === first)
         #expect(controller.loading == nil)
@@ -529,22 +530,73 @@ struct PlaybackControllerMediaTests {
         controller.seek(toMovieTime: 3)
         #expect(controller.loading == nil && controller.stream === second)
 
-        controller.segments.removeFirst() // as the window does once it's far behind
-        controller.seek(toMovieTime: 2)
+        controller.segments.removeAll { $0.end + second.session.offset <= 3 } // as the window does once it's far behind
+        controller.seek(toMovieTime: 1)
         #expect(controller.loading != nil)
         await PlaybackControllerTests.eventually { controller.loading == nil }
         #expect(controller.stream !== second)
-        #expect(abs(Self.sessionStart(controller) - 2) < 0.05)
+        #expect(abs(Self.sessionStart(controller) - 1) < 0.05)
         controller.seek(toMovieTime: 500) // past the end: the last second
         await PlaybackControllerTests.eventually { controller.loading == nil }
         #expect(controller.phase == .onTV)
-        #expect(abs(controller.movieTime - 9) < 0.6)
+        // Or up to a segment (2 s) earlier: the player may start at the beginning of the one it's in.
+        #expect((7...9.6).contains(controller.movieTime))
         await controller.shutDown()
+    }
+
+    /// A session that has just started, in the middle of a film still being converted, is reported at
+    /// its beginning until the TV finds its place. That isn't a TV that ran out and stopped, which
+    /// is back at the beginning too: starting again for it would never end.
+    @Test func aSessionStillFindingItsPlaceIsNotStartedAgain() async throws {
+        let controller = try await playingController()
+        controller.restart(at: 8, loading: "Moving to 0:08…")
+        await PlaybackControllerTests.eventually { controller.loading == nil && controller.conversionFinished }
+        await Self.playerKnowsTheEnd(controller)
+        let session = try #require(controller.stream)
+        try #require(session.session.startPosition > 2)
+        controller.player.pause()
+        controller.conversionFinished = false
+        controller.hasMoved = false
+        controller.heading = nil
+        // A little short of all the TV knows of, but not at the video's own end.
+        let end = try #require(controller.listedEnd)
+        controller.movieTime = end - 1.75
+        try #require(PlaybackController.hasRunOut(at: controller.movieTime, listedEnd: end, duration: controller.duration))
+        controller.timeChanged(.zero)
+        #expect(controller.loading == nil && controller.stream === session)
+
+        // Once it has got going, being back there does mean it stopped.
+        controller.hasMoved = true
+        controller.movieTime = end - 1.75
+        controller.timeChanged(.zero)
+        #expect(controller.loading != nil)
+        await controller.shutDown()
+    }
+
+    /// The TV reads the growing playlist again only every ten seconds or so, and a seek past what it
+    /// has seen lands at the end of that: a new session starts there instead.
+    @Test func aSeekPastWhatTheTVKnowsAboutTakesANewSession() async throws {
+        let controller = try await playingController()
+        controller.player.pause()
+        controller.movieTime = 3
+        #expect(controller.sessionTime(forMovieTime: 8, listedEnd: 9.9) == 8)
+        #expect(controller.sessionTime(forMovieTime: 8, listedEnd: 5) == nil)
+        #expect(controller.sessionTime(forMovieTime: 4, listedEnd: 5) == 4)
+        // It hasn't said yet: what it has played it knows.
+        #expect(controller.sessionTime(forMovieTime: 2, listedEnd: nil) == 2)
+        #expect(controller.sessionTime(forMovieTime: 8, listedEnd: nil) == nil)
+        await controller.shutDown()
+    }
+
+    /// Until the player has read the finished playlist, a seek further on takes a new session.
+    static func playerKnowsTheEnd(_ controller: PlaybackController) async {
+        await PlaybackControllerTests.eventually { (controller.listedEnd ?? 0) > 9.5 }
     }
 
     /// The player reports the old position until the TV has moved; skips pressed meanwhile add up.
     @Test func quickSkipsAddUp() async throws {
         let controller = try await playingController()
+        await Self.playerKnowsTheEnd(controller)
         controller.player.pause()
         controller.seek(toMovieTime: 1)
         controller.skip(by: 3)
@@ -683,11 +735,12 @@ struct PlaybackControllerMediaTests {
         let controller = try await playingController()
         let folder = try #require(controller.stream?.session.folder)
         controller.conversionFinished = false
+        let segments = controller.segments
         controller.restart(at: 9, loading: "Moving…")
         controller.movieTime = 400 // as if the seek's target were far ahead
         controller.manageWindow()
         #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("seg_00000.m4s").path))
-        #expect(controller.segments.count == 2)
+        #expect(!segments.isEmpty && controller.segments == segments)
         await controller.shutDown()
     }
 
@@ -1008,11 +1061,10 @@ struct PlaybackControllerMediaTests {
     @Test func theWindowRestsFFmpegAndDeletesWhatIsBehind() async throws {
         let controller = try await playingController(environment: try Self.environment(freeSpace: { 900_000_000 }))
         let folder = try #require(controller.stream?.session.folder)
-        let real = controller.segments // seg_00000 and seg_00001
-        try #require(real.count == 2) // copied, in 6-second segments
+        try #require(controller.segments.count >= 2) // seg_00000 and seg_00001 are there to delete
         controller.togglePause()
         controller.conversionFinished = false
-        controller.segments = real + (2..<61).map { SegmentWindow.Segment(index: $0, start: Double($0) * 6, end: Double($0 + 1) * 6) }
+        controller.segments = (0..<61).map { SegmentWindow.Segment(index: $0, start: Double($0) * 6, end: Double($0 + 1) * 6) }
         controller.convertedEnd = 366
 
         controller.manageWindow()

@@ -9,6 +9,9 @@ public final class TVTraffic: Sendable {
     /// Downloads never hold longer than this at a time, and then go on for at least `rest`, so a TV
     /// that stops part-way through a segment, or never stops asking, can't stop the conversion too.
     private let longestHold: Duration
+    /// The same while there's enough converted to go on with (`hasSpare`). With a download under way
+    /// a third of what's sent to the TV can get lost, and a segment then never arrives.
+    private let longestHoldWithSpare: Duration
     private let rest: Duration
     /// How long downloads go on holding after a fetch: a skip on the TV is several, one after
     /// another.
@@ -34,18 +37,20 @@ public final class TVTraffic: Sendable {
         /// No holding at all before this, after a hold that ran into its limit.
         var limitedUntil = ContinuousClock.now
         var isRelaxed = false
+        var hasSpare = false
         var downloads: [UUID: Download] = [:]
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     public convenience init() {
-        self.init(linger: .milliseconds(700), longestHold: .seconds(3), rest: .seconds(3))
+        self.init(linger: .milliseconds(700), longestHold: .seconds(3), longestHoldWithSpare: .seconds(20), rest: .seconds(3))
     }
 
-    init(linger: Duration, longestHold: Duration, rest: Duration) {
+    init(linger: Duration, longestHold: Duration, longestHoldWithSpare: Duration? = nil, rest: Duration) {
         self.linger = linger
         self.longestHold = longestHold
+        self.longestHoldWithSpare = longestHoldWithSpare ?? longestHold
         self.rest = rest
     }
 
@@ -53,6 +58,12 @@ public final class TVTraffic: Sendable {
     public var isRelaxed: Bool {
         get { state.withLock { $0.isRelaxed } }
         set { state.withLock { $0.isRelaxed = newValue } }
+    }
+
+    /// Whether the TV has enough to go on with, for now, if the download waits.
+    public var hasSpare: Bool {
+        get { state.withLock { $0.hasSpare } }
+        set { state.withLock { $0.hasSpare = newValue } }
     }
 
     /// The TV is about to fetch: a video is starting, or moving to another place. Its first
@@ -82,8 +93,13 @@ public final class TVTraffic: Sendable {
         }
         guard let started else { return }
         started.downloads.forEach { $0.hold() }
+        let began = ContinuousClock.now
         Task {
             try? await Task.sleep(for: longestHold)
+            while hasSpare, state.withLock({ $0.isHolding && $0.hold == started.hold }),
+                  ContinuousClock.now < began + longestHoldWithSpare {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
             release { state in
                 guard state.isHolding, state.hold == started.hold else { return false }
                 state.limitedUntil = .now + rest

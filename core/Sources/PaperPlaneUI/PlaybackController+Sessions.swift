@@ -53,7 +53,8 @@ extension PlaybackController {
     public func seek(toMovieTime time: Double) {
         guard phase == .onTV, stream != nil, !isLive else { return }
         let target = playable(time)
-        if let sessionTime = sessionTime(forMovieTime: target) {
+        log.info("Seek to \(target), converted to \(self.convertedEnd ?? 0), listed to \(self.listedEnd ?? -1)")
+        if let sessionTime = sessionTime(forMovieTime: target, listedEnd: listedEnd) {
             movieTime = target
             heading = (target, .now + .seconds(10))
             let abandoned = abandonSeek()
@@ -80,16 +81,26 @@ extension PlaybackController {
 
     /// Where `time` is in the current session, if it can be played without a new session: from
     /// the oldest segment still on disk to a second short of what's converted (so the TV never
-    /// waits on a segment ffmpeg is still writing), or to the end once conversion has finished.
+    /// waits on a segment ffmpeg is still writing), or to the end once conversion has finished; and
+    /// no further than the TV knows about, `listedEnd`, or than it is while that isn't known.
     /// While a seek elsewhere loads it still plays, and can be gone back to.
-    func sessionTime(forMovieTime time: Double) -> Double? {
+    func sessionTime(forMovieTime time: Double, listedEnd: Double?) -> Double? {
         guard let stream, loading == nil || (seekTarget != nil && !changesTracks) else { return nil }
         let offset = stream.session.offset
         let earliest = offset + (segments.first?.start ?? 0)
         let converted = convertedEnd ?? offset
         let latest = conversionFinished ? converted : converted - 1
-        guard time >= earliest, time <= latest else { return nil }
+        guard time >= earliest, time <= latest, time <= listedEnd ?? movieTime else { return nil }
         return time - offset
+    }
+
+    /// How far the player, which over AirPlay is the TV, knows the film goes, or nil before it has
+    /// looked. It reads the growing playlist again only every ten seconds or so, and a seek past
+    /// what it has seen lands at the end of that instead.
+    var listedEnd: Double? {
+        guard let stream, let ranges = player.currentItem?.seekableTimeRanges else { return nil }
+        let end = ranges.map(\.timeRangeValue.end.seconds).filter(\.isFinite).max()
+        return end.map { stream.session.offset + $0 }
     }
 
     /// Gives up on a seek still starting its session: the user came back to where the old one
@@ -280,6 +291,7 @@ extension PlaybackController {
             stream?.session.pause()
         }
         proxy?.traffic.isRelaxed = false
+        proxy?.traffic.hasSpare = false
         if let time {
             movieTime = time
         }
@@ -351,6 +363,7 @@ extension PlaybackController {
         // Far enough ahead that the download can leave the Wi-Fi to the TV.
         let ahead = (convertedEnd ?? stream.session.offset) - movieTime
         proxy?.traffic.isRelaxed = !isLive && ahead > Self.comfortablyAhead
+        proxy?.traffic.hasSpare = !isLive && ahead > TranscodeSession.enoughAhead
         let window = SegmentWindow.forFreeSpace(freeSpace())
         let actions = window.actions(playhead: movieTime - stream.session.offset, segments: segments,
                                      conversionPaused: conversionPaused, conversionFinished: conversionFinished,

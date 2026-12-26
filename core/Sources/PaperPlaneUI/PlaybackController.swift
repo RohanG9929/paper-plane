@@ -234,6 +234,10 @@ public final class PlaybackController {
     /// It has been on a TV: there's something to remember.
     @ObservationIgnored var hasPlayed = false
     @ObservationIgnored var lastRemembered = ContinuousClock.now
+    /// Ends the video in a moment (`endIfDue`).
+    @ObservationIgnored var ending: Task<Void, Never>?
+    /// The TV has got going on this session, so being back at its start means it stopped.
+    @ObservationIgnored var hasMoved = false
     /// It has played to its end.
     @ObservationIgnored var hasEnded = false
     /// The site stopped sending it, so its end isn't the film's.
@@ -460,6 +464,8 @@ public final class PlaybackController {
     private func stop(keepingPlayerItem: Bool) {
         remember()
         discardPrepared()
+        ending?.cancel()
+        ending = nil
         movingSubtitles?.cancel()
         movingSubtitles = nil
         // A cancelled start or session change cleans up after itself (stopping ffmpeg, deleting
@@ -759,7 +765,9 @@ public final class PlaybackController {
         changesTracks = false
         hasEnded = false
         stoppedPartWay = false
-        heading = nil
+        hasMoved = false
+        // Until the TV has found it, it reports the beginning of the session.
+        heading = stream.session.startPosition > 0 ? (movieTime, .now + .seconds(10)) : nil
         convertedEnd = nil
         segments = []
         conversionPaused = false
@@ -843,7 +851,7 @@ public final class PlaybackController {
         case .hlg: "HLG"
         case nil: nil
         }
-        return MediaSummary.text(height: video?.height, hdr: hdr, duration: media.duration)
+        return MediaSummary.text(width: video?.width, height: video?.height, hdr: hdr, duration: media.duration)
     }
 
     // MARK: - Player
@@ -898,7 +906,7 @@ public final class PlaybackController {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.player.currentItem === item else { return }
-                self.reachedEnd()
+                self.playedOut()
             }
         }
         itemStatus = item.observe(\.status) { [weak self] item, _ in
@@ -941,10 +949,18 @@ public final class PlaybackController {
         if let heading, abs(reached - heading.target) > 3, ContinuousClock.now < heading.until {
             return
         }
+        if hasMoved, heading == nil, time.seconds < 0.5, movieTime - reached > 2, !conversionFinished,
+           let listedEnd, listedEnd - movieTime < 2 {
+            return ranDry() // it's back at the start because it stopped
+        }
+        if player.rate > 0, reached > stream.session.offset + stream.session.startPosition + 0.5 {
+            hasMoved = true
+        }
         heading = nil
         movieTime = reached
         manageWindow()
         prepareNextIfDue()
+        endIfDue()
         if !isPaused, ContinuousClock.now - lastRemembered > .seconds(5) {
             remember() // in case the Mac loses power
         }

@@ -72,6 +72,7 @@ public final class WebProxy: Sendable {
         var host: String
         var headers: [String: String]
         var isLocal: Bool
+        var chunkSize: Int?
     }
 
     /// `isLocal` says whether a host is on this Mac or the local network, and `allowsLocal` whether
@@ -90,7 +91,7 @@ public final class WebProxy: Sendable {
         for item in original.inputs {
             let host = item.url.host() ?? ""
             let local = if let pageIsLocal { pageIsLocal } else { await offThePool { allowsLocal(host) } }
-            origins.append(Origin(host: host, headers: item.headers, isLocal: local))
+            origins.append(Origin(host: host, headers: item.headers, isLocal: local, chunkSize: item.chunkSize))
         }
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
@@ -106,6 +107,7 @@ public final class WebProxy: Sendable {
         let loader = SiteLoader(traffic: traffic) { [origins] url, index, range in
             await request(for: url, range: range, origin: origins[index], isLocal: isLocal)
         }
+        let files = ChunkedFiles()
         listener.newConnectionHandler = { [origins] connection in
             connection.start(queue: queue)
             guard let route = route.withLock({ $0 }) else {
@@ -113,7 +115,7 @@ public final class WebProxy: Sendable {
                 return
             }
             Task {
-                await handle(connection, route: route, origins: origins, isLocal: isLocal, loader: loader,
+                await handle(connection, route: route, origins: origins, isLocal: isLocal, loader: loader, files: files,
                              refusals: refusals, blocked: blocked, limiting: limiting,
                              pictures: pictures)
             }
@@ -164,6 +166,102 @@ public final class WebProxy: Sendable {
         return outgoing
     }
 
+    /// Sends all of `file` from `start` on, asking the site for `size` bytes at a time. False, with
+    /// nothing sent, if that isn't how the site answers: then it's to be asked in the ordinary way,
+    /// which also knows what to make of a refusal, a playlist, or anything else unexpected.
+    private static func sendInChunks(of size: Int, _ file: URL, from start: Int, to connection: NWConnection, files: ChunkedFiles,
+                                     loader: SiteLoader, request: @Sendable (URL, String) async -> URLRequest?) async -> Bool {
+        var position = start
+        var total: Int?
+        /// Sends the head before the first of the body; false once ffmpeg has hung up.
+        func pass(_ data: Data, total length: Int, type: String?) async -> Bool {
+            var data = data
+            if total == nil {
+                total = length
+                data = head(status: 206, headers: [
+                    "Content-Type": type ?? "application/octet-stream", "Accept-Ranges": "bytes",
+                    "Content-Length": String(length - start), "Content-Range": "bytes \(start)-\(length - 1)/\(length)",
+                ]) + data
+            }
+            return await send(data, on: connection)
+        }
+        while total.map({ position < $0 }) ?? true {
+            if let kept = await files.piece(of: file, at: position) {
+                guard await pass(kept.data.dropFirst(position - kept.start), total: kept.total, type: kept.type) else { return true }
+                position = kept.end
+                continue
+            }
+            if total != nil {
+                await loader.leaveAGap(of: ChunkedFiles.gap)
+            }
+            let from = position
+            let range = "bytes=\(from)-\(min(from + size, total ?? .max) - 1)"
+            guard let (response, fetch) = await chunk(range, of: file, files: files, loader: loader, request: request) else {
+                return total != nil // cut short: ffmpeg notices, and says so
+            }
+            defer { fetch.cancel() }
+            guard let whole = ChunkedFiles.parse(contentRange: response.value(forHTTPHeaderField: "Content-Range")),
+                  whole.start == from, total == nil || total == whole.total else { return total != nil }
+            let id = loader.traffic.add(TVTraffic.Download(hold: { fetch.hold() }, release: { fetch.release() }))
+            defer { loader.traffic.remove(id) }
+            let type = response.value(forHTTPHeaderField: "Content-Type")
+            var beginning = Data()
+            var isListening = true
+            var chunks = fetch.body.makeAsyncIterator()
+            while isListening, let data = try? await chunks.next() {
+                if from == 0, beginning.count < 2048 {
+                    // A playlist passed on as it is would send ffmpeg past the proxy.
+                    if total == nil, (beginning + data).count < min(2048, whole.total) {
+                        beginning += data
+                        continue
+                    }
+                    if total == nil {
+                        guard ManifestRewriter.kind(contentType: type, url: file, start: beginning + data) == nil else { return false }
+                        beginning += data
+                        isListening = await pass(beginning, total: whole.total, type: type)
+                        position += beginning.count
+                        continue
+                    }
+                }
+                if beginning.count < ChunkedFiles.keptBytes {
+                    beginning += data
+                }
+                isListening = await pass(data, total: whole.total, type: type)
+                position += data.count
+            }
+            await files.keep(.init(start: from, data: beginning, total: whole.total, type: type), of: file)
+            guard isListening, position > from else { return total != nil }
+        }
+        return true
+    }
+
+    /// `range` of `file`, from wherever the site redirects to: each hop passes `request`'s checks.
+    private static func chunk(_ range: String, of file: URL, files: ChunkedFiles, loader: SiteLoader,
+                              request: @Sendable (URL, String) async -> URLRequest?) async -> (HTTPURLResponse, UpstreamFetch)? {
+        let known = await files.address(of: file)
+        // Where it was last time may have had enough of it: then from the beginning again.
+        for first in known == file ? [file, file] : [known, file] {
+            var address = first
+            for _ in 0..<6 {
+                guard let outgoing = await request(address, range),
+                      let (response, fetch) = try? await UpstreamFetch.start(outgoing, redirects: .handBack, on: loader.session)
+                else { break }
+                if response.statusCode == 206 {
+                    await files.found(file, at: address)
+                    return (response, fetch)
+                }
+                fetch.cancel()
+                guard (300..<400).contains(response.statusCode),
+                      let next = response.value(forHTTPHeaderField: "Location").flatMap({ URL(string: $0, relativeTo: address)?.absoluteURL }),
+                      ["http", "https"].contains(next.scheme?.lowercased())
+                else { break }
+                address = next
+            }
+            await files.found(file, at: nil)
+        }
+        return nil
+    }
+
     /// The segments of a finished HLS playlist, in order, as `route` will name them when ffmpeg
     /// asks. Empty for a live playlist, and for one whose segments are parts of a larger file.
     static func segments(ofRewritten playlist: String, from upstream: URL, input: Int, route: ProxyRoute) -> [URL] {
@@ -179,7 +277,7 @@ public final class WebProxy: Sendable {
     }
 
     private static func handle(_ connection: NWConnection, route: ProxyRoute, origins: [Origin],
-                               isLocal: @escaping @Sendable (String) -> Bool, loader: SiteLoader,
+                               isLocal: @escaping @Sendable (String) -> Bool, loader: SiteLoader, files: ChunkedFiles,
                                refusals: OSAllocatedUnfairLock<Bool>, blocked: OSAllocatedUnfairLock<Bool>,
                                limiting: OSAllocatedUnfairLock<Bool>, pictures: OSAllocatedUnfairLock<Bool>) async {
         defer { connection.cancel() }
@@ -188,6 +286,11 @@ public final class WebProxy: Sendable {
               origins.indices.contains(index), upstream.host() != nil
         else {
             await respond(on: connection, status: 404)
+            return
+        }
+        if let chunkSize = origins[index].chunkSize, let start = ChunkedFiles.start(ofRange: asked.range),
+           await sendInChunks(of: chunkSize, upstream, from: start, to: connection, files: files, loader: loader,
+                              request: { await request(for: $0, range: $1, origin: origins[index], isLocal: isLocal) }) {
             return
         }
         let key = SiteLoader.Key(url: upstream.absoluteString, input: index, range: asked.range)

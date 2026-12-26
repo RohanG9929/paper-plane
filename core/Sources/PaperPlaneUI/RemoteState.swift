@@ -276,12 +276,12 @@ public enum TimeText {
 
 public enum MediaSummary {
     /// "4K · HDR10 · 1 h 52 min": the video's size, its HDR format if any, and its length.
-    public static func text(height: Int?, hdr: String?, duration: Double?) -> String {
+    public static func text(width: Int? = nil, height: Int?, hdr: String?, duration: Double?) -> String {
         var parts: [String] = []
         if let height, height > 0 {
-            switch height {
+            switch lines(width: width ?? 0, height: height) {
             case 2160...: parts.append("4K")
-            default: parts.append("\(height)p")
+            case let lines: parts.append("\(lines)p")
             }
         }
         if let hdr {
@@ -293,5 +293,15 @@ public enum MediaSummary {
             parts.append(hours > 0 ? "\(hours) h \(minutes) min" : minutes > 0 ? "\(minutes) min" : "\(total) s")
         }
         return parts.joined(separator: " · ")
+    }
+
+    /// The size people know a video by. A widescreen film has its black bars cut off, so 1920 × 818
+    /// is still 1080p; an upright video goes by its shorter side.
+    private static func lines(width: Int, height: Int) -> Int {
+        let known = [2160, 1440, 1080, 720, 576, 480, 360, 240]
+        let (long, short) = (max(width, height), min(width, height))
+        guard width > 0, !known.contains(short) else { return width > 0 ? short : height }
+        let full = Double(long) * 9 / 16
+        return known.first { abs(full - Double($0)) <= Double($0) * 0.05 && $0 > short } ?? short
     }
 }

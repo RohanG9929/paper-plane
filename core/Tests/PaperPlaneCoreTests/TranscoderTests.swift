@@ -191,6 +191,16 @@ struct TranscoderTests {
 
     // ffprobe packet lines are `pts_time,dts_time,flags`; D marks frames an edit list hides.
 
+    /// A TV with only a few seconds plays them, takes that for the end, and stops.
+    @Test func startsOnceThereIsEnoughForTheTV() {
+        #expect(TranscodeSession.isEnough(TranscodeSession.enoughAhead, after: .zero))
+        #expect(!TranscodeSession.isEnough(8, after: .seconds(1))) // in a moment there will be more
+        #expect(TranscodeSession.isEnough(4, after: .seconds(2)))
+        #expect(!TranscodeSession.isEnough(4, after: .seconds(4))) // made no faster than it plays
+        #expect(TranscodeSession.isEnough(TranscodeSession.enoughAhead, after: .seconds(11)))
+        #expect(TranscodeSession.isEnough(4, after: .seconds(15))) // it can't wait for ever
+    }
+
     @Test func aHiddenLeadInStartsAtTheFirstShownKeyframe() {
         let packets = """
             -2.500000,-2.566667,KD_
@@ -269,6 +279,34 @@ struct TranscoderMediaTests {
         let served = try await ServedStream(session, source: source)
         #expect(served.firstVideoPacketIsKeyframe)
         #expect(served.isInSync, "\(served.description)")
+        await session.stop()
+    }
+
+    /// Sound that's converted, or that comes separately as YouTube's does, starts where ffmpeg is told
+    /// to, while copied video goes back to a keyframe: up to seconds of picture without sound. How
+    /// near a time has to be to its keyframe to begin there differs between kinds of file.
+    @Test(arguments: [(AudioAction.aacStereo, 0), (.eac3Surround, 0), (.copy(.aac), 1), (.aacStereo, 1)],
+          ["mp4", "mkv", "fragmented.mp4"])
+    func soundOfItsOwnStartsWithTheCopiedPicture(_ sound: (action: AudioAction, input: Int), kind: String) async throws {
+        let tools = try #require(TestSupport.tools)
+        let source = try TestSupport.makeTemporaryDirectory().appendingPathComponent("film.\(kind)")
+        defer { try? FileManager.default.removeItem(at: source.deletingLastPathComponent()) }
+        let made = try await ProcessRunner.run(tools.ffmpeg, arguments: [
+            "-v", "error", "-i", TestSupport.media("h264_aac_longgop.mp4").path, "-c", "copy",
+        ] + (kind == "fragmented.mp4" ? ["-movflags", "frag_keyframe+empty_moov+default_base_moof"] : []) + [source.path])
+        try #require(made.status == 0)
+        let file = ResolvedInput.Input(url: source)
+        let plan = ConversionPlan(video: TrackRef(index: 0), videoAction: .copy(.h264),
+                                  audio: TrackRef(input: sound.input, index: 1), audioAction: sound.action)
+        let folder = try SessionFolders(root: TestSupport.makeTemporaryDirectory()).create()
+        // Keyframes every 5 s.
+        let session = try await Transcoder(tools: tools)
+            .start(plan, input: ResolvedInput(inputs: [file, file], title: "Film"), from: 12, in: folder)
+        #expect(abs(session.offset - 10) < 0.1, "\(session.offset)")
+        let served = try await ServedStream(session, source: source)
+        #expect(served.firstVideoPacketIsKeyframe)
+        #expect(served.isInSync, "\(served.description)")
+        #expect(abs(served.length - 10) < 0.2, "\(served.length)") // it began at that keyframe, not the one before
         await session.stop()
     }
 
@@ -431,6 +469,7 @@ struct ServedStream {
     var endGap: Double
     var sourceEndGap: Double
     var firstVideoPacketIsKeyframe: Bool
+    var length: Double
 
     init(_ session: TranscodeSession, source: URL) async throws {
         for await event in session.events {
@@ -456,6 +495,7 @@ struct ServedStream {
         let audio = try await packets("a:0", of: playlist)
         self.video = try #require(video.prefix(8).map(\.pts).min())
         self.audio = try #require(audio.first?.pts)
+        length = end(video) - self.video
         endGap = end(video) - end(audio)
         sourceEndGap = try await end(packets("v:0", of: source.path)) - end(packets("a:0", of: source.path))
         firstVideoPacketIsKeyframe = video.first?.flags.contains("K") ?? false

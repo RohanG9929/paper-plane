@@ -112,6 +112,6 @@ Skipped from the reviews, with reasons:
 - **A JavaScript runtime.** Bundling Deno (about 100 MB) is the owner's call. Until then, YouTube may need `brew install deno`.
 - **Expired links.** A page isn't resolved again when its video links expire mid-playback. YouTube's last hours, and the remote says "The site stopped the stream".
 - **Other sites' cookies.** Cookies yt-dlp collects for other sites' video addresses (a format's `cookies` field) aren't passed on, so such sites fail with a clear message.
-- **Chunked requests.** yt-dlp's `http_chunk_size` hint is ignored, in case YouTube throttles one long request. Sony row Y2 shows whether it does.
+- **Chunked requests.** Done since: YouTube does throttle one long request ("Resume, Up Next and speed", decision 15).
 - **Artwork** for a YouTube video.
 - **The GPG signature** of `SHA2-256SUMS`.

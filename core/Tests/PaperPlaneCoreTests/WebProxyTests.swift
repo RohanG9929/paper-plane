@@ -126,6 +126,80 @@ struct WebProxyTests {
         #expect(Self.requests(in: log).isEmpty)
     }
 
+    /// YouTube slows down a request for a whole file, so it's asked for in pieces. This site refuses
+    /// longer ones outright, and redirects to where the file is.
+    @Test func asksForAFileInChunksOfTheSizeTheSiteWants() async throws {
+        let log = try TestSupport.makeTemporaryDirectory().appendingPathComponent("requests.log")
+        let server = try await HLSServer(directory: TestSupport.mediaDirectory, log: log)
+        defer { server.stop() }
+        let file = try Data(contentsOf: TestSupport.media("h264_aac.mp4"))
+        let size = file.count / 3 + 1
+        let there = "127.0.0.1:\(server.port)"
+        var input = Self.web(server.url("redirect/\(there)/ranges/\(size)/h264_aac.mp4"))
+        input.inputs[0].chunkSize = size
+        let proxy = try await WebProxy.start(serving: input)
+        defer { proxy.stop() }
+
+        func read(from start: Int) async throws -> (body: Data, response: HTTPURLResponse) {
+            var request = URLRequest(url: proxy.input.inputs[0].url, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.setValue("bytes=\(start)-", forHTTPHeaderField: "Range")
+            let (body, response) = try await URLSession.shared.data(for: request)
+            return (body, try #require(response as? HTTPURLResponse))
+        }
+        let whole = try await read(from: 0)
+        #expect(whole.body == file)
+        #expect(whole.response.statusCode == 206)
+        #expect(whole.response.value(forHTTPHeaderField: "Content-Range") == "bytes 0-\(file.count - 1)/\(file.count)")
+        let ranges = Self.requests(in: log).compactMap { line in line.firstRange(of: /range=.*/).map { String(line[$0]) } }
+        #expect(ranges == [0, size, size * 2].map { "range=bytes=\($0)-\(min($0 + size, file.count) - 1)" })
+        // It's asked for with what the site expects, where it was found the first time.
+        #expect(Self.requests(in: log).allSatisfy { $0.contains("cookie=session=secret") })
+        #expect(Self.requests(in: log).filter { $0.contains("/redirect/") }.count == 1)
+
+        // From another place, and from there again: ffprobe, then ffmpeg. The beginning is kept.
+        let some = try await read(from: 1000)
+        #expect(some.body == file.dropFirst(1000))
+        let asked = Self.requests(in: log).count
+        let again = try await read(from: 1000)
+        #expect(again.body == file.dropFirst(1000))
+        #expect(Self.requests(in: log).count <= asked + 1)
+    }
+
+    @Test func chunksStillPassTheChecks() async throws {
+        let log = try TestSupport.makeTemporaryDirectory().appendingPathComponent("requests.log")
+        let folder = try TestSupport.makeTemporaryDirectory()
+        try "#EXTM3U\n#EXTINF:2,\nhttp://127.0.0.1/secret.ts\n#EXT-X-ENDLIST\n"
+            .write(to: folder.appendingPathComponent("video.bin"), atomically: true, encoding: .utf8)
+        let server = try await HLSServer(directory: folder, log: log)
+        defer { server.stop() }
+        func body(_ path: String, isLocal: @escaping @Sendable (String) -> Bool = { _ in false }) async throws -> String {
+            var input = Self.web(URL(string: "http://localhost:\(server.port)/\(path)")!)
+            input.inputs[0].chunkSize = 1 << 20
+            let proxy = try await WebProxy.start(serving: input, isLocal: isLocal)
+            defer { proxy.stop() }
+            var request = URLRequest(url: proxy.input.inputs[0].url, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.setValue("bytes=0-", forHTTPHeaderField: "Range")
+            return String(decoding: try await URLSession.shared.data(for: request).0, as: UTF8.self)
+        }
+        // A redirect to this Mac isn't followed.
+        _ = try await body("redirect/127.0.0.1:\(server.port)/ranges/9999999/video.bin", isLocal: { $0 == "127.0.0.1" })
+        #expect(!Self.requests(in: log).contains { $0.hasPrefix("127.0.0.1") })
+        // A playlist under another name still has its addresses rewritten.
+        let playlist = try await body("ranges/9999999/video.bin")
+        #expect(!playlist.contains("http://127.0.0.1/secret.ts"))
+    }
+
+    @Test func aSiteThatIgnoresRangesStillPlays() async throws {
+        let tools = try #require(TestSupport.tools)
+        let server = try await HLSServer(directory: TestSupport.mediaDirectory)
+        defer { server.stop() }
+        var input = Self.web(server.url("h264_aac.mp4"))
+        input.inputs[0].chunkSize = 1 << 20
+        let proxy = try await WebProxy.start(serving: input)
+        defer { proxy.stop() }
+        #expect(try await MediaProbe(tools: tools).probe(proxy.input).video.count == 1)
+    }
+
     /// A page on the NAS still plays the NAS's video.
     @Test func aLocalPageStillPlaysFromTheLocalNetwork() async throws {
         let tools = try #require(TestSupport.tools)

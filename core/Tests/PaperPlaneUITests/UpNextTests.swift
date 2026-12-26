@@ -135,6 +135,47 @@ struct UpNextMediaTests {
         try #require(controller.phase == .onTV && controller.conversionFinished)
     }
 
+    /// A TV that has played a video right out closes its AirPlay session, and takes nothing more for
+    /// a while: the video is held just before its end instead, and can be played again from there.
+    @Test func aVideoIsHeldJustBeforeItsEnd() async throws {
+        let (folder, files) = try episodes(1)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let controller = PlaybackController(environment: try PlaybackControllerMediaTests.environment(),
+                                            showsWelcome: false, welcomeSeen: {})
+        controller.play([files[0]])
+        try await onTV(controller)
+        await PlaybackControllerMediaTests.playerKnowsTheEnd(controller)
+        let item = try #require(controller.player.currentItem)
+        let playedOut = OSAllocatedUnfairLock(initialState: false)
+        let observer = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
+        ) { _ in playedOut.withLock { $0 = true } }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        controller.seek(toMovieTime: 9)
+        await PlaybackControllerTests.eventually { controller.hasEnded }
+        #expect(controller.hasEnded)
+        try await Task.sleep(for: .seconds(1))
+        #expect(!playedOut.withLock { $0 })
+        #expect(controller.player.rate == 0 && controller.player.currentItem === item)
+        #expect(controller.history.entry(for: .file(files[0]))?.isFinished == true)
+
+        controller.togglePause() // again, from the start
+        #expect(!controller.hasEnded)
+        await PlaybackControllerTests.eventually { controller.player.rate > 0 && controller.movieTime < 5 }
+        #expect(controller.player.rate > 0 && controller.movieTime < 5)
+        await controller.shutDown()
+    }
+
+    /// A TV stops when it has played all it knows of, which isn't always the end of the video.
+    @Test func knowsAStopForWantOfVideoFromTheEnd() {
+        #expect(PlaybackController.hasRunOut(at: 11, listedEnd: 12, duration: 600))
+        #expect(PlaybackController.hasRunOut(at: 11, listedEnd: 12, duration: nil)) // live
+        #expect(!PlaybackController.hasRunOut(at: 11, listedEnd: 60, duration: 600)) // stopped for something else
+        #expect(!PlaybackController.hasRunOut(at: 599, listedEnd: 600, duration: 600))
+        #expect(!PlaybackController.hasRunOut(at: 11, listedEnd: nil, duration: 600))
+    }
+
     @Test func theNextEpisodeIsReadyBeforeThisOneEnds() async throws {
         let (folder, files) = try episodes(2)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -154,6 +195,7 @@ struct UpNextMediaTests {
         let item = try #require(controller.player.currentItem)
 
         // The real end, played to.
+        await PlaybackControllerMediaTests.playerKnowsTheEnd(controller)
         controller.seek(toMovieTime: 9.5)
         await PlaybackControllerTests.eventually { controller.title == "Show S01E02" && controller.phase == .waitingForTV }
         #expect(controller.title == "Show S01E02")

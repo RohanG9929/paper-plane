@@ -71,10 +71,10 @@ public struct Transcoder: Sendable {
     /// Launches ffmpeg, and finds out where its stream begins.
     private func begin(_ plan: ConversionPlan, input: ResolvedInput, from start: Double, lead: Double, in folder: URL,
                        subtitles: SessionSubtitles) async throws -> TranscodeSession {
-        func launch(seek: Double, trim: Double? = nil) throws -> BackgroundProcess {
+        func launch(seek: Double, trim: Double? = nil, keyframe: Double? = nil) throws -> BackgroundProcess {
             // ffmpeg runs in the session folder, so the burn-in subtitles need no escaped path.
-            try BackgroundProcess(tools.ffmpeg, arguments: plan.ffmpegArguments(input: input, start: seek, output: folder, trim: trim),
-                                  in: folder)
+            let arguments = plan.ffmpegArguments(input: input, start: seek, output: folder, trim: trim, keyframe: keyframe)
+            return try BackgroundProcess(tools.ffmpeg, arguments: arguments, in: folder)
         }
         func session(offset: Double, process: BackgroundProcess, subtitles: [MasterPlaylist.Subtitle]) -> TranscodeSession {
             TranscodeSession(folder: folder, requestedStart: start, offset: offset, process: process, plan: plan,
@@ -85,6 +85,12 @@ public struct Transcoder: Sendable {
             let renditions = subtitles.write(into: folder, offset: begin.offset)
             return session(offset: begin.offset, process: try launch(seek: begin.seek, trim: begin.trim), subtitles: renditions)
         case .keyframeBefore(let seek):
+            guard plan.soundFollowsPicture else {
+                // The sound has to be told where that is.
+                let keyframe = try await keyframeBefore(seek, plan: plan, input: input)
+                let renditions = subtitles.write(into: folder, offset: keyframe)
+                return session(offset: keyframe, process: try launch(seek: seek, keyframe: keyframe), subtitles: renditions)
+            }
             // Which keyframe that is takes a run of its own; meanwhile ffmpeg gets going from it.
             let process = try launch(seek: seek)
             do {
@@ -150,7 +156,9 @@ public struct Transcoder: Sendable {
     static let leadInPacketLimit = 1000
 
     /// Re-encoded video starts exactly at `start`. Copied video can only start on a keyframe:
-    /// - From a seek, ffmpeg goes back to the keyframe before `start` for both tracks.
+    /// - From a seek, ffmpeg goes back to the keyframe before `start`, and copies sound out of the
+    ///   same file from there too. Sound it converts, or that comes from another file, it would
+    ///   start at the time asked for, so that is told the keyframe (`soundFollowsPicture`).
     /// - From the start of a losslessly trimmed file, an edit list hides the frames before the
     ///   cut. Copying keeps them and the audio starts seconds later; a TV plays both from their
     ///   first packet, so the sound runs early. Trimming at the first shown keyframe's decode
@@ -408,6 +416,22 @@ public final class TranscodeSession: Sendable {
 
     // MARK: - Watching ffmpeg
 
+    /// Whether `seconds` of video, made in `elapsed`, is enough for the TV to start on. A TV that has
+    /// played all it knows of takes that for the end and stops, and it looks for more only every few
+    /// seconds, so there has to be some in hand. A fast site or a copied file has that in a moment;
+    /// otherwise less will do for video that's made faster than it plays.
+    static func isEnough(_ seconds: Double, after elapsed: Duration) -> Bool {
+        let elapsed = elapsed / .seconds(1)
+        return seconds >= enoughAhead || elapsed >= longestWait || (elapsed >= shortWait && seconds >= elapsed * 1.25)
+    }
+
+    /// Seconds of video the TV can start on however slowly the rest comes.
+    public static let enoughAhead = 12.0
+    /// How long to hold out for that much.
+    private static let shortWait = 1.5
+    /// After this many seconds what there is has to do.
+    private static let longestWait = 15.0
+
     /// Polls ffmpeg's playlist until ffmpeg exits, reporting each new segment, and writes the
     /// master playlist once enough segments exist from `startPosition` on. Polls often until then,
     /// since the TV is waiting, and twice a second after: only the remote's "converted so far"
@@ -416,6 +440,7 @@ public final class TranscodeSession: Sendable {
                               continuation: AsyncStream<TranscodeEvent>.Continuation, plan: ConversionPlan,
                               subtitles: [MasterPlaylist.Subtitle], startPosition: Double, segmentsBeforeReady: Int) async {
         let playlistURL = folder.appendingPathComponent(HLSFileNames.mediaPlaylist)
+        let began = ContinuousClock.now
         var reported = 0
         /// How many of them hold something from `startPosition` on.
         var ahead = 0
@@ -436,7 +461,8 @@ public final class TranscodeSession: Sendable {
                 reported += 1
             }
 
-            if !wroteMaster, ahead >= segmentsBeforeReady || (exitStatus == 0 && reported > 0) {
+            let isEnough = ahead >= segmentsBeforeReady && Self.isEnough(end - startPosition, after: .now - began)
+            if !wroteMaster, isEnough || (exitStatus == 0 && reported > 0) {
                 wroteMaster = true
                 let initSegment = folder.appendingPathComponent(HLSFileNames.initSegment)
                 let master = MasterPlaylist.text(

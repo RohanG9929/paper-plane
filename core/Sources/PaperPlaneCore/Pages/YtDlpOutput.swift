@@ -92,6 +92,9 @@ enum YtDlpOutput {
     static let reservedHeaders: Set = ["accept-encoding", "connection", "content-length", "host", "range",
                                        "transfer-encoding", "keep-alive", "upgrade", "te", "trailer"]
 
+    /// Chunks worth asking for: YouTube's are 10 MB.
+    static let chunkSizes = 1 << 20...64 << 20
+
     static func page(from data: Data, page: URL, fallbackTitle: String) throws -> ResolvedPage {
         guard let answer = try? JSONDecoder().decode(Info.self, from: data) else { throw YtDlpFailure.unsupported }
         guard let video = firstVideo(in: answer) else { throw YtDlpFailure.unsupported }
@@ -129,7 +132,8 @@ enum YtDlpOutput {
             headers[name] = ResolvedInput.Input.stripLineBreaks(value)
         }
         let manifest: ManifestKind = format.isDash ? .dash : (format.protocol ?? "").hasPrefix("m3u8") ? .hls : .none
-        return ResolvedInput.Input(url: url, headers: headers, manifest: manifest)
+        let chunkSize = manifest == .none ? format.options?.chunkSize.flatMap { chunkSizes.contains($0) ? $0 : nil } : nil
+        return ResolvedInput.Input(url: url, headers: headers, manifest: manifest, chunkSize: chunkSize)
     }
 
     /// An HTTP header name: letters, digits and a few marks, nothing else.
@@ -139,15 +143,25 @@ enum YtDlpOutput {
         }
     }
 
+    /// What the site's part of yt-dlp tells its own downloader.
+    private struct DownloaderOptions: Decodable {
+        var chunkSize: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case chunkSize = "http_chunk_size"
+        }
+    }
+
     private struct Format: Decodable {
         var url: String?
         var `protocol`: String?
         var headers: [String: String]?
         /// The manifest a DASH or HLS format came from; the same for all of a DASH manifest's formats.
         var manifestURL: String?
+        var options: DownloaderOptions?
 
         enum CodingKeys: String, CodingKey {
-            case url, `protocol`, headers = "http_headers", manifestURL = "manifest_url"
+            case url, `protocol`, headers = "http_headers", manifestURL = "manifest_url", options = "downloader_options"
         }
 
         var isDash: Bool { `protocol` == YtDlpOutput.dashProtocol }
@@ -169,13 +183,14 @@ enum YtDlpOutput {
         var `protocol`: String?
         var headers: [String: String]?
         var manifestURL: String?
+        var options: DownloaderOptions?
 
         /// A single format's fields sit in the answer itself.
-        var format: Format { Format(url: url, protocol: `protocol`, headers: headers, manifestURL: manifestURL) }
+        var format: Format { Format(url: url, protocol: `protocol`, headers: headers, manifestURL: manifestURL, options: options) }
 
         enum CodingKeys: String, CodingKey {
             case type = "_type", title, startTime = "start_time", entries, requestedFormats = "requested_formats"
-            case url, `protocol`, headers = "http_headers", manifestURL = "manifest_url"
+            case url, `protocol`, headers = "http_headers", manifestURL = "manifest_url", options = "downloader_options"
         }
     }
 }

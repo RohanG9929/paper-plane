@@ -27,6 +27,9 @@ public final class StreamServer: Sendable {
         tcp.keepaliveIdle = 30
         let parameters = NWParameters(tls: nil, tcp: tcp)
         parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(host), port: .any)
+        // The video goes ahead of everything else on the Wi-Fi. A download on the same network, this
+        // Mac's own included, otherwise loses the TV so many packets that it never starts.
+        parameters.serviceClass = .interactiveVideo
         let listener = try NWListener(using: parameters)
         let token = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max)) }.joined()
         let responder = FileResponder(folder: folder, token: token)

@@ -171,7 +171,7 @@ These rows need the owner at the TV or in their own browser.
 
 | # | Check | Expected | Result |
 |---|---|---|---|
-| Y1 | In Chrome, play a YouTube video (for example Big Buck Bunny) and click the paper plane | The popup or the click sends it; the remote says "Getting your video ready…" with the video's own title; choose the Sony; it plays from where the browser was, and the browser's video pauses. If the remote says YouTube needs Deno, run `brew install deno` and try again; note any other message | Needs the owner at the TV |
+| Y1 | In Chrome, play a YouTube video (for example Big Buck Bunny) and click the paper plane | The popup or the click sends it; the remote says "Getting your video ready…" with the video's own title; choose the Sony; it plays from where the browser was, and the browser's video pauses. Deno ships with the app, so nothing needs installing; note any message | Needs the owner at the TV |
 | Y2 | Watch Y1 for ten minutes, then seek far ahead and back | No stalls; "Moving to…", then the TV plays from there. Stalls would mean YouTube throttles one long request (chunked requests are deferred in the Milestone 4 decisions) | Needs the owner at the TV |
 | Y3 | A YouTube live stream | The remote shows "Live"; the TV plays it live | Needs the owner at the TV |
 | Y4 | A video that needs you signed in (age-restricted, or a members' video you can watch), signed in to YouTube in Chrome | It plays: the browser's cookie reached yt-dlp. In a private window, signed out, the remote names YouTube's reason instead | Needs the owner in their browser |
@@ -206,3 +206,20 @@ These rows have **not** been run on the Sony. Each needs the owner at the TV or 
 | W5 | W4 on a page with no video (any article), then "Try this page" | The remote says Paper Plane didn't find a video there, or couldn't get one, instead of staying on "Getting your video ready…". Note the exact message | Needs the owner in their browser |
 | W6 | A DASH stream protected by DRM (a paid streaming site's `.mpd`; no test file can be made that the TV has a key for) | The remote says "This video is protected, so Paper Plane can't play it." soon after the click. It must not hang on "Getting your video ready…" or put a green or noisy picture on the TV | Needs the owner at the TV |
 | W7 | Y1 (a YouTube video) again, now that the button's page path is shared with other sites | Still plays, signed in as the browser is | Needs the owner at the TV |
+
+## Resume, Up Next and speed
+
+Checked on a Mac on 2026-12-25, with no TV: the core, interface and extension tests, a Release build, a public YouTube video looked up with the bundled yt-dlp and Deno, `scripts/measure-speed.sh`, and the bridge, extension and quit checks against that build.
+
+These rows have **not** been run on the Sony.
+
+| # | Check | Expected | Result |
+|---|---|---|---|
+| R1 | Play an H.264 MKV, then jump far ahead, back, and press skip five times quickly | Each jump plays within a second or two, from the right moment; the quick presses make one jump. Never a flash of the picture from before that moment | Needs the owner at the TV |
+| R2 | Stop a film part-way, quit Paper Plane, open it again and choose the film from Recently Played | It carries on from where it stopped, with the same audio and subtitles; Start Over goes to the beginning | Needs the owner at the TV |
+| R3 | Drop three short videos at once and let them play out | Each follows the last by itself, and the TV stays connected between them | Needs the owner at the TV |
+| R4 | Play `S01E01` from a folder of episodes to its end | `S01E02` follows | Needs the owner at the TV |
+| R5 | With subtitles on, move them later, then earlier | The words move by that much and the film keeps its place | Needs the owner at the TV |
+| R6 | A 4K VP9 or AV1 file with no sound | It plays without stalling | Needs the owner at the TV |
+| R7 | A web video for ten minutes on Wi-Fi, with a few skips | No stalls | Needs the owner at the TV |
+| R8 | Y1 in Edge, Arc and Vivaldi | As Y1 | Needs the owner at the TV |

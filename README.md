@@ -17,7 +17,7 @@
 
 **Throw any video at your TV.**
 
-MKVs, whatever's playing in Chrome or Brave, YouTube, a link you copied. If your TV has AirPlay, Paper Plane gets it there.
+MKVs, whatever's playing in your browser, YouTube, a link you copied. If your TV has AirPlay, Paper Plane gets it there.
 
 </div>
 
@@ -44,7 +44,7 @@ MKVs, whatever's playing in Chrome or Brave, YouTube, a link you copied. If your
 
 Plenty of TVs have AirPlay built in now. macOS will mirror your screen to one, and QuickTime and Safari can send some videos, but an MKV, a film with a DTS soundtrack or the video playing in Chrome won't go.
 
-Paper Plane sends them anyway. It works out what your TV can't play, converts only that part with ffmpeg while the video plays, and streams it from your Mac using macOS's own AirPlay. Video that's already H.264 or HEVC is copied rather than re-encoded, so it starts in a couple of seconds and looks exactly like the file. Web video comes the same way, whether the site streams it as HLS or DASH.
+Paper Plane sends them anyway. It works out what your TV can't play, converts only that part with ffmpeg while the video plays, and streams it from your Mac using macOS's own AirPlay. Video that's already H.264 or HEVC is copied rather than re-encoded, so it starts in about a second and looks exactly like the file. Web video comes the same way, whether the site streams it as HLS or DASH.
 
 If you've used Beamer, it's the same idea, free and open source.
 
@@ -58,10 +58,10 @@ Releases aren't signed with an Apple Developer ID yet, so the first time you ope
 
 ### The browser extension
 
-For videos playing in Chrome or Brave:
+For videos playing in Chrome, Brave, Edge, Arc or Vivaldi:
 
 1. Unzip `Paper-Plane-Extension-<version>.zip` from the release, or build it: `cd extension && npm ci --ignore-scripts && npm run build` (it lands in `extension/dist`).
-2. Open `chrome://extensions`, turn on Developer mode, click Load unpacked and choose `extension/dist`.
+2. Open `chrome://extensions` (it works in all five), turn on Developer mode, click Load unpacked and choose `extension/dist`.
 3. Open Paper Plane once, so the browser can reach it.
 
 <p align="right"><a href="#readme-top">Back to top ⬆️</a></p>
@@ -83,15 +83,23 @@ Paper Plane copies what your TV can play and converts the rest. DTS and TrueHD s
 
 ### Jump anywhere
 
-Seek anywhere in the film, even past what's been converted so far. Paper Plane starts again from there, which takes a few seconds. Media keys and the Now Playing controls work too.
+Seek anywhere in the film, even past what's been converted so far. Paper Plane starts again from there, usually within a second or two. Press skip several times and it goes straight to where you end up. Media keys and the Now Playing controls work too.
 
 Your Mac stays awake while the TV plays. Closing a laptop's lid still puts it to sleep and stops the video.
 
+### Pick up where you left off
+
+Play something you didn't finish and it carries on from where you stopped, with the audio and subtitles you had chosen. Start Over is one click away. The empty panel lists what you played recently, and so does the right-click menu.
+
+### Up Next
+
+Drop several videos, or add more while one plays, and they play in order. When an episode ends, Paper Plane plays the next one in its folder: it reads names like `Show S01E02.mkv` and `Show 1x02.mkv`. The next video is made ready before the current one ends, so there's little wait between them. You can turn next episodes off in Settings.
+
 ### Audio tracks and subtitles
 
-The speech-bubble button switches the audio track and the subtitles, including subtitles inside the file and `Movie.srt` or `Movie.en.srt` files next to it. Blu-ray and DVD subtitles are drawn into the picture.
+The speech-bubble button switches the audio track and the subtitles, including subtitles inside the file and `Movie.srt` or `Movie.en.srt` files next to it. Blu-ray and DVD subtitles are drawn into the picture. If subtitles run early or late, shift them a quarter of a second at a time from the same menu.
 
-### Videos from Chrome and Brave
+### Videos from your browser
 
 Play a video on a site and click the paper plane in the toolbar. It's grey until it finds a video. When it's sure which one you're watching, a click sends it; when it isn't, it shows a count and lets you choose. Paper Plane starts where the browser was, and the browser's video pauses. Live streams play live. HLS, DASH and plain video files all play. A site with several qualities plays at up to 1080p, preferring a form the TV takes without converting among options of the same resolution.
 
@@ -110,7 +118,7 @@ Some streams are locked on purpose. Video protected by DRM or a similar scheme s
 
 Copy a link to a video on YouTube or most other video sites, then choose Play Copied Link from the menu bar or under the remote's drop zone, or press ⌘V in the remote. A link dragged from the browser's address bar onto the remote or the menu bar icon plays too. On YouTube from the extension, Paper Plane gets the video signed in as you are in the browser. A copied link carries no cookie, so a video that needs you signed in may not play from one.
 
-Paper Plane finds the video on a page with [yt-dlp](https://github.com/yt-dlp/yt-dlp). It ships a copy and keeps it up to date. Recent versions of yt-dlp need a JavaScript runtime for YouTube, so if YouTube videos fail or play at low quality, install Deno: `brew install deno`.
+Paper Plane finds the video on a page with [yt-dlp](https://github.com/yt-dlp/yt-dlp). It ships a copy and keeps it up to date, along with [Deno](https://deno.com), which yt-dlp needs for YouTube, so there's nothing else to install.
 
 ### Made to fit your TV
 
@@ -141,6 +149,7 @@ Paper Plane has no accounts, no analytics and no servers of its own. It connects
 
 - The extension passes along the site's cookies for the video you send, and the `Authorization` header when the stream's request had one, as some self-hosted servers need. Paper Plane sends them only to the stream's own site, only to fetch that video, and never saves them. A stream whose pieces sit on another host doesn't get them there. YouTube's cookie reaches yt-dlp in memory, never on its command line or in a file.
 - yt-dlp updates come from yt-dlp's GitHub releases, at most once a day and whenever a page fails, and each download is checked against the release's SHA-256 sums.
+- Recently Played is a file on your Mac that only your account can read. It holds each video's name, its place on your disk or its link, and where you stopped, never cookies. Videos sent from the browser aren't listed. Clear it from the menu, or turn it off in Settings.
 - Logs leave out cookies, passwords and your home folder's path.
 
 <p align="right"><a href="#readme-top">Back to top ⬆️</a></p>
@@ -149,7 +158,7 @@ Paper Plane has no accounts, no analytics and no servers of its own. It connects
 
 - macOS 14 Sonoma or later, on Apple silicon
 - A TV or streaming box with AirPlay
-- Chrome or Brave, for videos playing in the browser
+- Chrome, Brave, Edge, Arc or Vivaldi, for videos playing in the browser
 
 <p align="right"><a href="#readme-top">Back to top ⬆️</a></p>
 
@@ -176,11 +185,13 @@ npm run build && cd ..
 scripts/check-extension.sh     # the extension in a headless Chrome with a throwaway profile, through to the app
 
 scripts/fetch-yt-dlp.sh        # fetches the yt-dlp the app ships into vendor/yt-dlp/, checked against its release's sums
+scripts/fetch-deno.sh          # fetches the Deno the app ships, for YouTube, into vendor/deno/
 scripts/check-fetch-yt-dlp.sh  # checks that script against a stand-in release on this Mac
+scripts/measure-speed.sh       # times opening and jumping with several kinds of video (about a minute)
 scripts/make-release.sh        # builds, checks and zips the app and the extension into build/release/
 ```
 
-The app installs the browser helper's manifest for Chrome and Brave each time it starts, and checks for a newer yt-dlp once a day. Pass `-PaperPlaneInstallsBrowserHosts NO` and `-PaperPlaneUpdatesYtDlp NO` when launching it to leave the browsers' folders and GitHub alone; the check scripts do. A build without `vendor/yt-dlp/` fetches yt-dlp the first time a page needs it, and a development build uses Homebrew's (`brew install yt-dlp`) if there is one.
+The app installs the browser helper's manifest for each browser it supports each time it starts, and checks for a newer yt-dlp once a day. Pass `-PaperPlaneInstallsBrowserHosts NO` and `-PaperPlaneUpdatesYtDlp NO` when launching it to leave the browsers' folders and GitHub alone; the check scripts do. A build without `vendor/yt-dlp/` fetches yt-dlp the first time a page needs it, and a development build uses Homebrew's (`brew install yt-dlp`) if there is one.
 
 Debug builds made before `scripts/build-ffmpeg.sh` use Homebrew's ffmpeg. Release builds need the bundled one. The subtitle burn-in tests run only with the bundled ffmpeg, since Homebrew's has no libass:
 

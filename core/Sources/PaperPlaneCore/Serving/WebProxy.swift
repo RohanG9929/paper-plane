@@ -19,13 +19,15 @@ public final class WebProxy: Sendable {
     private let refusals: OSAllocatedUnfairLock<Bool>
     private let blocked: OSAllocatedUnfairLock<Bool>
     private let limiting: OSAllocatedUnfairLock<Bool>
+    private let pictures: OSAllocatedUnfairLock<Bool>
     private static let log = Logger(subsystem: "dev.paperplane.app", category: "proxy")
     /// A manifest larger than this isn't one Paper Plane will read.
     static let maximumManifest = 16 << 20
     private static let hlsType = "application/vnd.apple.mpegurl"
 
     private init(input: ResolvedInput, traffic: TVTraffic, loader: SiteLoader, listener: NWListener, refusals: OSAllocatedUnfairLock<Bool>,
-                 blocked: OSAllocatedUnfairLock<Bool>, limiting: OSAllocatedUnfairLock<Bool>) {
+                 blocked: OSAllocatedUnfairLock<Bool>, limiting: OSAllocatedUnfairLock<Bool>,
+                 pictures: OSAllocatedUnfairLock<Bool>) {
         self.input = input
         self.traffic = traffic
         self.loader = loader
@@ -33,6 +35,7 @@ public final class WebProxy: Sendable {
         self.refusals = refusals
         self.blocked = blocked
         self.limiting = limiting
+        self.pictures = pictures
     }
 
     /// Whether the site has refused a request (401, 403 or 410): an expired link; or had too many
@@ -44,6 +47,11 @@ public final class WebProxy: Sendable {
     /// Whether the site has said there are too many requests: a fresh link won't help, waiting will.
     public var siteIsLimiting: Bool {
         limiting.withLock { $0 }
+    }
+
+    /// Whether the site sends tiny pictures in place of the video's segments.
+    public var siteSendsOnlyPictures: Bool {
+        pictures.withLock { $0 }
     }
 
     /// Whether a manifest was refused because an address in it would have reached ffmpeg unproxied
@@ -92,6 +100,7 @@ public final class WebProxy: Sendable {
         let refusals = OSAllocatedUnfairLock(initialState: false)
         let blocked = OSAllocatedUnfairLock(initialState: false)
         let limiting = OSAllocatedUnfairLock(initialState: false)
+        let pictures = OSAllocatedUnfairLock(initialState: false)
         let queue = DispatchQueue(label: "dev.paperplane.web-proxy")
         let traffic = TVTraffic()
         let loader = SiteLoader(traffic: traffic) { [origins] url, index, range in
@@ -105,7 +114,8 @@ public final class WebProxy: Sendable {
             }
             Task {
                 await handle(connection, route: route, origins: origins, isLocal: isLocal, loader: loader,
-                             refusals: refusals, blocked: blocked, limiting: limiting)
+                             refusals: refusals, blocked: blocked, limiting: limiting,
+                             pictures: pictures)
             }
         }
         try await listener.startAndWaitUntilReady(queue: queue)
@@ -121,7 +131,7 @@ public final class WebProxy: Sendable {
         }
         return WebProxy(input: ResolvedInput(inputs: inputs, title: original.title, page: original.page), traffic: traffic,
                         loader: loader, listener: listener, refusals: refusals, blocked: blocked,
-                        limiting: limiting)
+                        limiting: limiting, pictures: pictures)
     }
 
     public func stop() {
@@ -171,7 +181,7 @@ public final class WebProxy: Sendable {
     private static func handle(_ connection: NWConnection, route: ProxyRoute, origins: [Origin],
                                isLocal: @escaping @Sendable (String) -> Bool, loader: SiteLoader,
                                refusals: OSAllocatedUnfairLock<Bool>, blocked: OSAllocatedUnfairLock<Bool>,
-                               limiting: OSAllocatedUnfairLock<Bool>) async {
+                               limiting: OSAllocatedUnfairLock<Bool>, pictures: OSAllocatedUnfairLock<Bool>) async {
         defer { connection.cancel() }
         guard let asked = await ProxyRequest.read(from: connection) else { return }
         guard asked.method == "GET", let (upstream, index) = route.upstream(for: asked.target),
@@ -191,7 +201,13 @@ public final class WebProxy: Sendable {
         var fetch: UpstreamFetch?
         defer { fetch?.cancel() }
         let next: () async -> Data?
+        var isSegment = false
         if var segment = await loader.segment(key, at: upstream) {
+            isSegment = true
+            if await loader.sendsOnlyPictures {
+                await respond(on: connection, status: 404)
+                return
+            }
             var head = await segment.response.head()
             // One fetched ahead may have failed for being early; ffmpeg would skip it for good.
             if segment.wasReadAhead, head?.statusCode != 429, !(200..<400).contains(head?.statusCode ?? 0),
@@ -245,6 +261,14 @@ public final class WebProxy: Sendable {
         while start.count < 2048, let chunk = await next() {
             start += chunk
         }
+        if isSegment, start.count < 2048, SiteLoader.isPicture(start) {
+            await loader.foundPicture()
+            if await loader.sendsOnlyPictures {
+                pictures.withLock { $0 = true }
+            }
+            await respond(on: connection, status: 404)
+            return
+        }
         let contentType = response.value(forHTTPHeaderField: "Content-Type")
         if (200..<300).contains(response.statusCode),
            let kind = ManifestRewriter.kind(contentType: contentType, url: upstream, start: start) {
@@ -263,7 +287,8 @@ public final class WebProxy: Sendable {
                 let type = kind == .hls ? hlsType : "application/dash+xml"
                 if kind == .hls, response.statusCode == 200 || response.statusCode == 206 {
                     let segments = segments(ofRewritten: rewritten, from: upstream, input: index, route: route)
-                    if !segments.isEmpty {
+                    // A master playlist only names the others, so it's as good a minute later.
+                    if !segments.isEmpty || rewritten.contains("#EXT-X-STREAM-INF") {
                         await loader.keep(Data(rewritten.utf8), for: key, segments: segments)
                     }
                 }

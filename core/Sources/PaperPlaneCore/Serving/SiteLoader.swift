@@ -81,6 +81,8 @@ actor SiteLoader {
     private struct Entry {
         var response: SharedResponse
         var isReadAhead: Bool
+        /// The one fetching it, while it is.
+        var load: UUID?
         var isComplete = false
         var used: Int
         /// The first segment: every ffprobe and ffmpeg run opens it.
@@ -109,6 +111,8 @@ actor SiteLoader {
     private var places: [String: (segments: [URL], index: Int)] = [:]
     /// Hosts that have had too many requests, and until when.
     private var limits: [String: ContinuousClock.Instant] = [:]
+    /// How many segments turned out to be a picture and nothing else.
+    private var pictures = 0
     private var uses = 0
     private var lastFetch: (ended: ContinuousClock.Instant, took: Duration)?
     private var loads: [UUID: Task<Void, Never>] = [:]
@@ -148,6 +152,25 @@ actor SiteLoader {
         playlists = [:]
     }
 
+    // MARK: - Pictures in place of video
+
+    /// Some servers answer every segment with a tiny picture. After two of those the rest aren't
+    /// worth asking for: ffmpeg would go through all of them, for half a minute.
+    var sendsOnlyPictures: Bool {
+        pictures >= 2
+    }
+
+    func foundPicture() {
+        pictures += 1
+    }
+
+    /// Whether `body`, all there is of a segment, is a picture: WebP, PNG, GIF or JPEG.
+    static func isPicture(_ body: Data) -> Bool {
+        body.starts(with: Data("RIFF".utf8)) && body.dropFirst(8).starts(with: Data("WEBP".utf8))
+            || body.starts(with: [0x89, 0x50, 0x4E, 0x47]) || body.starts(with: Data("GIF8".utf8))
+            || body.starts(with: [0xFF, 0xD8, 0xFF])
+    }
+
     // MARK: - Segments
 
     /// The response for the segment `key` names, from here or from the site, and the next ones on
@@ -158,6 +181,7 @@ actor SiteLoader {
         if afresh {
             entries[key] = nil
         }
+        dropReadAhead(input: key.input, segments: place.segments, awayFrom: place.index)
         uses += 1
         let known = entries[key]
         entries[key]?.used = uses
@@ -177,10 +201,20 @@ actor SiteLoader {
         return (response, known?.isReadAhead ?? false)
     }
 
+    /// Playback moved: what was being fetched ahead for the old place would only slow the new one.
+    private func dropReadAhead(input: Int, segments: [URL], awayFrom index: Int) {
+        for (key, entry) in entries where entry.isReadAhead && !entry.isComplete && key.input == input {
+            guard let place = places["\(input) \(key.url)"], place.segments.first == segments.first,
+                  !(index...index + 2).contains(place.index) else { continue }
+            entry.load.flatMap { loads[$0] }?.cancel()
+            entries[key] = nil
+        }
+    }
+
     private func load(_ key: Key, at url: URL, isReadAhead: Bool, isFirst: Bool) -> SharedResponse {
         let response = SharedResponse()
-        entries[key] = Entry(response: response, isReadAhead: isReadAhead, used: uses, isFirst: isFirst)
         let id = UUID()
+        entries[key] = Entry(response: response, isReadAhead: isReadAhead, load: id, used: uses, isFirst: isFirst)
         loads[id] = Task {
             await leaveAGap()
             let started = ContinuousClock.now
@@ -191,6 +225,7 @@ actor SiteLoader {
             guard entries[key]?.response === response else { return }
             if succeeded {
                 entries[key]?.isComplete = true
+                entries[key]?.load = nil
                 makeRoom()
             } else {
                 entries[key] = nil // the next to ask gets another try

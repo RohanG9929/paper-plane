@@ -538,6 +538,7 @@ public final class PlaybackController {
         log.error("Couldn't play \(title, privacy: .private): \(String(describing: error), privacy: .private)")
         let message = proxy?.blockedUnsafeManifest == true ? PlaybackError.unsafeStream
             : proxy?.siteIsLimiting == true ? PlaybackError.siteLimiting
+            : proxy?.siteSendsOnlyPictures == true ? PlaybackError.onlyPictures
             : PlaybackError.message(for: error, origin: origin)
         fail(message, error: error)
         return .failed(message)
@@ -836,6 +837,9 @@ enum PlaybackError: Error {
     static func siteStopped(_ origin: VideoOrigin) -> String {
         "The site stopped the stream — \(origin.again)."
     }
+
+    /// The server answers every segment with a tiny picture.
+    static let onlyPictures = "This server isn't sending the video itself. If the page offers another server, try that one."
 
     /// The site answered "too many requests". A fresh link wouldn't help.
     static let siteLimiting = "The site has had too many requests and wants a break. Try again later, or try another server on the page."

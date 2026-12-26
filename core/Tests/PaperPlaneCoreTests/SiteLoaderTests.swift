@@ -93,6 +93,38 @@ struct SiteLoaderTests {
         #expect(playing.count("seg4.ts") == 0)
     }
 
+    /// A master playlist is asked for by every run too, and it only names the others.
+    @Test func aMasterPlaylistIsFetchedOnce() async throws {
+        let folder = try site()
+        try "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nindex.m3u8\n"
+            .write(to: folder.appendingPathComponent("master.m3u8"), atomically: true, encoding: .utf8)
+        let playing = try await play(folder)
+        defer { playing.stop() }
+        for _ in 0..<3 {
+            #expect(String(decoding: try await playing.get("master.m3u8").0, as: UTF8.self).contains("index.m3u8"))
+        }
+        #expect(playing.count("master.m3u8") == 1)
+    }
+
+    /// After a jump, what was on its way for the old place is given up, and can be had again.
+    @Test func movingGivesUpWhatWasFetchedAheadForTheOldPlace() async throws {
+        let folder = try site()
+        let playlist = folder.appendingPathComponent("index.m3u8")
+        try String(contentsOf: playlist, encoding: .utf8).replacing("seg1.ts", with: "hang/20/seg1.ts")
+            .write(to: playlist, atomically: true, encoding: .utf8)
+        let playing = try await play(folder)
+        defer { playing.stop() }
+        _ = try await playing.get("index.m3u8")
+        _ = try await playing.get("seg0.ts")
+        try await eventually { playing.count("hang/20/seg1.ts") == 1 }
+        _ = try await playing.get("seg4.ts")
+        let base = playing.proxy.input.inputs[0].url
+        let again = Task { try? await Self.get("hang/20/seg1.ts", beside: base) }
+        try await eventually { playing.count("hang/20/seg1.ts") == 2 }
+        #expect(playing.count("hang/20/seg1.ts") == 2)
+        again.cancel()
+    }
+
     /// A segment fetched too early can be refused where the same request a little later isn't.
     @Test func aSegmentThatFailedAheadOfTimeIsAskedForAgain() async throws {
         let folder = try site()
@@ -126,6 +158,23 @@ struct SiteLoaderTests {
         #expect(playing.proxy.siteIsLimiting && playing.proxy.siteRefused)
         let asked = WebProxyTests.requests(in: playing.log).filter { $0.contains("/status/429/") }.count
         #expect(asked <= 2) // the first, and the one fetched ahead beside it
+    }
+
+    /// A server that hands out a placeholder picture for every segment is found out at once.
+    @Test func picturesInPlaceOfVideoAreNoticed() async throws {
+        let folder = try site()
+        let picture = Data("RIFF".utf8) + Data([64, 0, 0, 0]) + Data("WEBPVP8X".utf8) + Data(repeating: 0, count: 56)
+        for index in 0..<6 {
+            try picture.write(to: folder.appendingPathComponent("seg\(index).ts"))
+        }
+        let playing = try await play(folder)
+        defer { playing.stop() }
+        _ = try await playing.get("index.m3u8")
+        for index in 0..<6 {
+            #expect(try await playing.get("seg\(index).ts").1 == 404)
+        }
+        #expect(playing.proxy.siteSendsOnlyPictures)
+        #expect(!SiteLoader.isPicture(Data(repeating: 0x47, count: 188)) && !SiteLoader.isPicture(Data()))
     }
 
     @Test(arguments: [("5", 5), ("99999", 3600), ("0", 1), ("Wed, 21 Oct 2026 07:28:00 GMT", 30), (nil, 30)] as [(String?, Int)])

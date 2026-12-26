@@ -54,7 +54,7 @@ struct SiteLoaderTests {
     }
 
     private func eventually(_ condition: () -> Bool) async throws {
-        for _ in 0..<100 where !condition() {
+        for _ in 0..<600 where !condition() {
             try await Task.sleep(for: .milliseconds(50))
         }
     }
@@ -110,18 +110,18 @@ struct SiteLoaderTests {
     @Test func movingGivesUpWhatWasFetchedAheadForTheOldPlace() async throws {
         let folder = try site()
         let playlist = folder.appendingPathComponent("index.m3u8")
-        try String(contentsOf: playlist, encoding: .utf8).replacing("seg1.ts", with: "hang/20/seg1.ts")
+        try String(contentsOf: playlist, encoding: .utf8).replacing("seg1.ts", with: "hang/60/seg1.ts")
             .write(to: playlist, atomically: true, encoding: .utf8)
         let playing = try await play(folder)
         defer { playing.stop() }
         _ = try await playing.get("index.m3u8")
         _ = try await playing.get("seg0.ts")
-        try await eventually { playing.count("hang/20/seg1.ts") == 1 }
+        try await eventually { playing.count("hang/60/seg1.ts") == 1 }
         _ = try await playing.get("seg4.ts")
         let base = playing.proxy.input.inputs[0].url
-        let again = Task { try? await Self.get("hang/20/seg1.ts", beside: base) }
-        try await eventually { playing.count("hang/20/seg1.ts") == 2 }
-        #expect(playing.count("hang/20/seg1.ts") == 2)
+        let again = Task { try? await Self.get("hang/60/seg1.ts", beside: base) }
+        try await eventually { playing.count("hang/60/seg1.ts") == 2 }
+        #expect(playing.count("hang/60/seg1.ts") == 2)
         again.cancel()
     }
 
@@ -241,13 +241,13 @@ struct TVTrafficTests {
     }
 
     private func eventually(_ condition: () -> Bool) async throws {
-        for _ in 0..<150 where !condition() {
+        for _ in 0..<600 where !condition() {
             try await Task.sleep(for: .milliseconds(50))
         }
     }
 
     @Test func holdsFromTheFirstFetchToALittleAfterTheLast() async throws {
-        let traffic = TVTraffic(linger: .milliseconds(300))
+        let traffic = TVTraffic(linger: .seconds(1), longestHold: .seconds(60), rest: .zero)
         let (before, during, gone) = (Recorder(), Recorder(), Recorder())
         _ = traffic.add(before.download)
         traffic.remove(traffic.add(gone.download))
@@ -266,7 +266,7 @@ struct TVTrafficTests {
 
     /// Quiet before the TV's first packets, until it has what it came for.
     @Test func anExpectedFetchIsHeldFor() async throws {
-        let traffic = TVTraffic(linger: .milliseconds(300))
+        let traffic = TVTraffic(linger: .seconds(1), longestHold: .seconds(60), rest: .zero)
         let recorder = Recorder()
         _ = traffic.add(recorder.download)
         traffic.expectFetch()
@@ -279,8 +279,9 @@ struct TVTrafficTests {
 
     /// A TV that stops part-way through a segment, or never stops asking, doesn't stop the
     /// download for good: it goes on for a while before it's held again.
-    @Test func aHoldEndsByItself() async throws {
-        let traffic = TVTraffic()
+    @Test(arguments: [true, false])
+    func aHoldEndsByItself(rests: Bool) async throws {
+        let traffic = TVTraffic(linger: .zero, longestHold: .milliseconds(200), rest: rests ? .seconds(600) : .zero)
         let recorder = Recorder()
         _ = traffic.add(recorder.download)
         traffic.fetchBegan()
@@ -288,22 +289,21 @@ struct TVTrafficTests {
         #expect(recorder.seen == ["hold", "release"])
         traffic.fetchEnded()
         traffic.fetchBegan()
-        #expect(recorder.seen == ["hold", "release"])
-        traffic.fetchEnded()
-        try await Task.sleep(for: TVTraffic.longestHold)
-        traffic.fetchBegan()
-        #expect(recorder.seen == ["hold", "release", "hold"])
+        // Not held again while it rests; without a rest, straight away.
+        #expect(rests ? recorder.seen.count == 2 : recorder.seen.dropFirst(2).first == "hold")
     }
 }
 
 /// The TV keeps its connections: opening one over busy Wi-Fi can take seconds.
 struct KeptConnectionTests {
-    /// Sends `requests` over one connection to `url`'s server and returns all that comes back
-    /// before it closes, or before `limit`.
-    private func exchange(_ requests: String, with url: URL, closing: () -> Void = {},
-                          limit: Duration = .seconds(1)) async throws -> (text: String, closed: Bool) {
+    /// Sends `requests` over one connection to `url`'s server and returns all that has come back
+    /// once `isDone`, and whether the server has closed the connection by then. `then` runs when the
+    /// answers so far end in `answered`.
+    private func exchange(_ requests: String, with url: URL, answered: String, then: () -> Void = {},
+                          until isDone: (_ closed: Bool) -> Bool) async throws -> (text: String, closed: Bool) {
         let port = NWEndpoint.Port(rawValue: UInt16(try #require(url.port)))!
         let connection = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+        defer { connection.cancel() }
         let received = OSAllocatedUnfairLock(initialState: (text: "", closed: false))
         @Sendable func receive() {
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
@@ -317,10 +317,14 @@ struct KeptConnectionTests {
         connection.start(queue: .global())
         connection.send(content: Data(requests.utf8), completion: .idempotent)
         receive()
-        try await Task.sleep(for: limit / 2)
-        closing()
-        try await Task.sleep(for: limit / 2)
-        connection.cancel()
+        func wait(for condition: () -> Bool) async throws {
+            for _ in 0..<600 where !condition() {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        try await wait { received.withLock { $0.text.hasSuffix(answered) } }
+        then()
+        try await wait { isDone(received.withLock { $0.closed }) }
         return received.withLock { $0 }
     }
 
@@ -340,16 +344,19 @@ struct KeptConnectionTests {
         defer { server.stop() }
         // Both at once: the second waits its turn.
         let (text, closed) = try await exchange(get("a.m4s", on: server) + get("missing.m4s", on: server)
-                                                + get("b.m4s", on: server), with: server.baseURL)
+                                                + get("b.m4s", on: server), with: server.baseURL,
+                                                answered: "two", until: { _ in true })
         #expect(text.components(separatedBy: "HTTP/1.1 200 OK").count == 3 && text.contains("404 Not Found"))
         #expect(text.contains("\r\n\r\none") && text.hasSuffix("\r\n\r\ntwo") && !closed)
     }
 
     @Test func closesWhenAskedToAndWhenItStops() async throws {
         let server = try await served()
-        let asked = try await exchange(get("a.m4s", on: server, "Connection: close\r\n"), with: server.baseURL)
+        let asked = try await exchange(get("a.m4s", on: server, "Connection: close\r\n"), with: server.baseURL,
+                                       answered: "one", until: { $0 })
         #expect(asked.text.hasSuffix("one") && asked.closed)
-        let stopped = try await exchange(get("a.m4s", on: server), with: server.baseURL, closing: { server.stop() })
+        let stopped = try await exchange(get("a.m4s", on: server), with: server.baseURL, answered: "one",
+                                         then: { server.stop() }, until: { $0 })
         #expect(stopped.text.hasSuffix("one") && stopped.closed)
     }
 

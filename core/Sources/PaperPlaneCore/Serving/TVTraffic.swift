@@ -6,9 +6,10 @@ import os
 /// minute, for a segment that takes a tenth of a second on a quiet network. So downloads hold
 /// still while the TV is fetching, and leave gaps once conversion is comfortably ahead.
 public final class TVTraffic: Sendable {
-    /// Downloads never hold longer than this at a time, and then go on for as long, so a TV that
-    /// stops part-way through a segment, or never stops asking, can't stop the conversion too.
-    static let longestHold = Duration.seconds(3)
+    /// Downloads never hold longer than this at a time, and then go on for at least `rest`, so a TV
+    /// that stops part-way through a segment, or never stops asking, can't stop the conversion too.
+    private let longestHold: Duration
+    private let rest: Duration
     /// How long downloads go on holding after a fetch: a skip on the TV is several, one after
     /// another.
     private let linger: Duration
@@ -32,12 +33,14 @@ public final class TVTraffic: Sendable {
 
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    public init() {
-        linger = .milliseconds(700)
+    public convenience init() {
+        self.init(linger: .milliseconds(700), longestHold: .seconds(3), rest: .seconds(3))
     }
 
-    init(linger: Duration) {
+    init(linger: Duration, longestHold: Duration, rest: Duration) {
         self.linger = linger
+        self.longestHold = longestHold
+        self.rest = rest
     }
 
     /// Whether downloads should leave gaps: there's plenty converted ahead of the player.
@@ -71,10 +74,10 @@ public final class TVTraffic: Sendable {
         guard let started else { return }
         started.downloads.forEach { $0.hold() }
         Task {
-            try? await Task.sleep(for: Self.longestHold)
+            try? await Task.sleep(for: longestHold)
             release { state in
                 guard state.isHolding, state.hold == started.hold else { return false }
-                state.restsUntil = .now + Self.longestHold
+                state.restsUntil = .now + rest
                 return true
             }
         }

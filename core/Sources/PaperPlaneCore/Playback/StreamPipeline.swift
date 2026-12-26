@@ -24,11 +24,36 @@ public struct StreamPipeline: Sendable {
         self.host = host
     }
 
-    /// What the video contains, and the subtitles beside it (looked for while ffprobe runs).
+    /// What the video contains, and the subtitles beside it (looked for while ffprobe runs, as is
+    /// whether the file hides its first frames, which its first session has to know).
     public func probe(_ input: ResolvedInput) async throws -> PlaybackMedia {
         async let sidecars = Self.sidecars(beside: input)
+        async let startsHidden = startsHidden(input)
         let info = try await MediaProbe(tools: tools).probe(input)
-        return PlaybackMedia(input: input, info: info, subtitles: SubtitleOption.all(in: info, sidecars: await sidecars))
+        // With several video tracks it could be about another one.
+        let leadIns = LeadInMemo(startsHidden: info.video.count == 1 ? await startsHidden : nil)
+        return PlaybackMedia(input: input, info: info, subtitles: SubtitleOption.all(in: info, sidecars: await sidecars),
+                             leadIns: leadIns)
+    }
+
+    private func startsHidden(_ input: ResolvedInput) async -> Bool? {
+        guard input.inputs.count == 1, input.inputs[0].url.isFileURL else { return nil }
+        return try? await Transcoder(tools: tools).startsHidden(input.inputs[0])
+    }
+
+    /// How much of a copied file to have ready before the place asked for, so moving back a little
+    /// after a jump is instant: up to half a minute, as long as it's read in a moment. None where
+    /// it would keep the TV waiting: converted video, the web, and files on another computer.
+    static let longestLead = 30.0
+    static let leadBytes = 48_000_000.0
+
+    static func lead(for media: PlaybackMedia, plan: ConversionPlan) -> Double {
+        guard case .copy = plan.videoAction, media.input.inputs.count == 1, let url = media.input.inputs.first?.url, url.isFileURL,
+              let duration = media.info.duration, duration > 0,
+              let values = try? url.resourceValues(forKeys: [.fileSizeKey, .volumeIsLocalKey]),
+              values.volumeIsLocal == true, let size = values.fileSize, size > 0
+        else { return 0 }
+        return min(longestLead, leadBytes / (Double(size) / duration))
     }
 
     /// Only a local file has a folder to look in.
@@ -51,9 +76,11 @@ public struct StreamPipeline: Sendable {
     /// Starts a session `start` seconds into the movie with the chosen tracks, and returns once
     /// its first segments are ready and served. It offers every text subtitle in `subtitles`
     /// and burns in `burnIn` (a picture track, or a text one in `subtitles`). Cancelling the
-    /// calling task stops everything and deletes the session folder.
+    /// calling task stops everything and deletes the session folder. `subtitleDelay` shows text
+    /// subtitles that many seconds later (earlier when negative).
     public func start(_ media: PlaybackMedia, at start: Double = 0, audio: TrackRef? = nil,
-                      burnIn: SubtitleOption? = nil, subtitles: SubtitleFiles? = nil) async throws -> ServedStream {
+                      burnIn: SubtitleOption? = nil, subtitles: SubtitleFiles? = nil,
+                      subtitleDelay: Double = 0) async throws -> ServedStream {
         let choice = TrackChoice(audio: audio, burnIn: try burnIn.map { try Self.burnIn($0, subtitles: subtitles) })
         let plan = try ConversionPlanner.plan(media.info, choice: choice, profile: profile)
         let names = media.subtitleNames
@@ -64,16 +91,16 @@ public struct StreamPipeline: Sendable {
                                               file: file)
             },
             burnIn: choice.burnIn == .text ? burnIn.flatMap { subtitles?.files[$0.id] } : nil,
-            duration: media.info.duration)
-        let session = try await Transcoder(tools: tools).start(plan, input: media.input, from: start,
-                                                               in: try folders.create(), subtitles: sessionSubtitles,
-                                                               within: media.input.isWeb ? webStartLimit : nil)
+            duration: media.info.duration, delay: subtitleDelay)
+        let session = try await Transcoder(tools: tools, leadIns: media.leadIns)
+            .start(plan, input: media.input, from: start, lead: start > 0 ? Self.lead(for: media, plan: plan) : 0,
+                   in: try folders.create(), subtitles: sessionSubtitles, within: media.input.isWeb ? webStartLimit : nil)
         do {
             try Task.checkCancellation()
             let server = try await StreamServer.start(serving: session.folder, on: host, traffic: traffic)
             let offeredNames = names.filter { session.subtitleNames.contains($0.value) }
             return ServedStream(title: media.title, plan: plan, session: session, server: server,
-                                subtitleNames: offeredNames)
+                                subtitleNames: offeredNames, subtitleDelay: subtitleDelay)
         } catch {
             await session.stop()
             throw error
@@ -111,8 +138,14 @@ public struct PlaybackMedia: Sendable {
     /// the same. Both the master playlist and the menus use it; the player's options are
     /// matched by it.
     public let subtitleNames: [String: String]
+    let leadIns: LeadInMemo
 
     public init(input: ResolvedInput, info: MediaInfo, subtitles: [SubtitleOption]) {
+        self.init(input: input, info: info, subtitles: subtitles, leadIns: LeadInMemo())
+    }
+
+    init(input: ResolvedInput, info: MediaInfo, subtitles: [SubtitleOption], leadIns: LeadInMemo) {
+        self.leadIns = leadIns
         self.input = input
         self.info = info
         self.subtitles = subtitles
@@ -148,14 +181,17 @@ public final class ServedStream: Sendable {
     /// The subtitle tracks this stream offers: their names in the master playlist, which the
     /// player's options show, by `SubtitleOption.id`.
     public let subtitleNames: [String: String]
+    /// How much later its text subtitles show than their files say.
+    public let subtitleDelay: Double
 
     init(title: String, plan: ConversionPlan, session: TranscodeSession, server: StreamServer,
-         subtitleNames: [String: String] = [:]) {
+         subtitleNames: [String: String] = [:], subtitleDelay: Double = 0) {
         self.title = title
         self.plan = plan
         self.session = session
         self.server = server
         self.subtitleNames = subtitleNames
+        self.subtitleDelay = subtitleDelay
     }
 
     /// What the player opens: the master playlist.

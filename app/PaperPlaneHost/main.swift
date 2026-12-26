@@ -1,8 +1,8 @@
 import Foundation
 import PaperPlaneCore
 
-// Chrome and Brave start this for each message from the extension (spec §5.2): one framed
-// request on stdin, relayed to the app's socket, and the app's framed reply on stdout. Only the
+// Chrome, or a browser built on it, starts this for each message from the extension (spec §5.2):
+// one framed request on stdin, relayed to the app's socket, and the app's framed reply on stdout. Only the
 // Paper Plane extension may start it (its manifest's allowed_origins), and only this user can
 // reach the socket.
 let reply: Data

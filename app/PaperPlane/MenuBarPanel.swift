@@ -152,7 +152,17 @@ struct RemoteContent: View {
                     if let log = controller.failureLog {
                         NSWorkspace.shared.activateFileViewerSelecting([log])
                     }
-                }),
+                },
+                addToUpNext: { controller.addToUpNext($0) },
+                playNext: { controller.playNext() },
+                playWaiting: { controller.playFromUpNext($0) },
+                removeWaiting: { controller.removeFromUpNext($0) },
+                moveWaiting: { controller.moveInUpNext($0, by: $1) },
+                playRecent: { controller.playRecent($0) },
+                removeRecent: { controller.history.remove($0) },
+                clearRecents: { controller.history.clear() },
+                startOver: { controller.startOver() },
+                setSubtitleDelay: { controller.setSubtitleDelay($0) }),
             drawsBackground: false // the popover draws it, pointer included
         ) {
             RoutePicker(player: controller.player)

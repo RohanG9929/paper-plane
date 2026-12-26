@@ -24,10 +24,13 @@ public struct YtDlpVersion: Comparable, Sendable, CustomStringConvertible {
     }
 }
 
-/// The copies of yt-dlp Paper Plane may run (Milestone 4, decision 3): the one it ships in
-/// `Contents/Helpers/`, its `yt-dlp.version` among the app's resources (a text file among the
-/// helpers would stop the app signing: macOS takes everything there for code), and the one the
-/// updater keeps in Application Support with its `yt-dlp.version` beside it. The newer runs.
+/// The copies of yt-dlp Paper Plane may run (Milestone 4, decision 3): the one it ships and the one
+/// the updater keeps in Application Support. The newer runs.
+///
+/// Each is a folder with `yt-dlp_macos` and everything it needs beside it. The single file yt-dlp
+/// also comes as unpacks itself each time it runs, which takes longer (4 to 7 seconds) than finding
+/// a video does. The shipped folder is among the app's resources, not in `Contents/Helpers/`,
+/// where macOS takes everything for code and the app couldn't be signed.
 public struct YtDlpCopies: Sendable {
     public struct Copy: Equatable, Sendable {
         public var executable: URL
@@ -36,6 +39,7 @@ public struct YtDlpCopies: Sendable {
     }
 
     public var bundle: URL
+    /// Holds a folder for each version downloaded, and `yt-dlp.version`, which says which to run.
     public var updatedFolder: URL
     /// Only a development build may run a yt-dlp it didn't ship or download.
     public var fallsBackToInstalled: Bool
@@ -60,18 +64,27 @@ public struct YtDlpCopies: Sendable {
                     fallsBackToInstalled: fallsBackToInstalled)
     }
 
+    /// What yt-dlp calls its program.
+    static let executableName = "yt-dlp_macos"
+
     var shipped: Copy? {
-        copy(in: ToolPaths.helpers(inBundle: bundle), version: Self.shippedVersionFile(inBundle: bundle))
+        let resources = bundle.appendingPathComponent("Contents/Resources")
+        return copy(in: resources.appendingPathComponent("yt-dlp"),
+                    version: Self.version(in: resources.appendingPathComponent("yt-dlp.version")))
     }
 
     var updated: Copy? {
-        copy(in: updatedFolder, version: updatedFolder.appendingPathComponent("yt-dlp.version"))
+        guard let version = Self.version(in: updatedVersionFile) else { return nil }
+        return copy(in: folder(for: version), version: version)
     }
 
-    /// Where the shipped copy's version is recorded: `Contents/Resources/yt-dlp.version`, not
-    /// beside the executable in `Contents/Helpers/`, where macOS expects only code it can sign.
-    public static func shippedVersionFile(inBundle bundle: URL) -> URL {
-        bundle.appendingPathComponent("Contents/Resources/yt-dlp.version")
+    var updatedVersionFile: URL {
+        updatedFolder.appendingPathComponent("yt-dlp.version")
+    }
+
+    /// Where the updater puts `version`.
+    func folder(for version: YtDlpVersion) -> URL {
+        updatedFolder.appendingPathComponent("yt-dlp-\(version)", isDirectory: true)
     }
 
     /// The copy to run, or nil when there's none.
@@ -90,11 +103,14 @@ public struct YtDlpCopies: Sendable {
         }
     }
 
-    private func copy(in folder: URL, version versionFile: URL) -> Copy? {
-        let executable = folder.appendingPathComponent("yt-dlp")
+    private func copy(in folder: URL, version: YtDlpVersion?) -> Copy? {
+        let executable = folder.appendingPathComponent(Self.executableName)
         guard FileManager.default.isExecutableFile(atPath: executable.path) else { return nil }
-        let version = (try? String(contentsOf: versionFile, encoding: .utf8)).flatMap(YtDlpVersion.init)
         return Copy(executable: executable, version: version)
+    }
+
+    private static func version(in file: URL) -> YtDlpVersion? {
+        (try? String(contentsOf: file, encoding: .utf8)).flatMap(YtDlpVersion.init)
     }
 
     /// One on PATH, then in Homebrew's folders.

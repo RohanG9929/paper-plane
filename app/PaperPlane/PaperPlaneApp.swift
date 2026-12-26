@@ -47,7 +47,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showsWelcome: !UserDefaults.standard.bool(forKey: Key.welcomeShown),
         welcomeSeen: { UserDefaults.standard.set(true, forKey: Key.welcomeShown) },
         showsTVHelp: !UserDefaults.standard.bool(forKey: Key.tvChosen),
-        tvChosen: { UserDefaults.standard.set(true, forKey: Key.tvChosen) })
+        tvChosen: { UserDefaults.standard.set(true, forKey: Key.tvChosen) },
+        history: WatchHistory(file: WatchHistory.standardFile))
     private lazy var panel: MenuBarPanel = {
         let panel = MenuBarPanel(
             controller: controller,
@@ -70,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Whatever a crash left behind (spec §4.2).
         try? SessionFolders.standard.removeAll()
         NSApp.mainMenu = mainMenu()
+        settings.forget = { [weak self] in self?.controller.history.clear() }
         statusItem = StatusItem(controller: controller,
                                 perform: { [weak self] in self?.perform($0) },
                                 open: { [weak self] in self?.open($0) },
@@ -87,13 +89,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startBridge()
         // On the next turn of the run loop, once the menu bar has placed the icon to hang from.
         DispatchQueue.main.async { [weak self] in self?.panel.show() }
-        // At most once a day (spec §5.3), in the background.
-        Task { await controller.updateYtDlpIfDue() }
+        // In the background, and the update at most once a day (spec §5.3).
+        Task(priority: .utility) { await controller.prepareYtDlp() }
     }
 
     // MARK: - The browser
 
-    /// Lets Chrome and Brave start the helper (spec §5.2), on every launch in case the app moved.
+    /// Lets the browsers start the helper (spec §5.2), on every launch in case the app moved.
     /// Not from a translocated copy (opened where it was downloaded): that path goes away.
     private func installBrowserHosts() {
         UserDefaults.standard.register(defaults: [Key.installsBrowserHosts: true])
@@ -168,7 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    /// Plays the first video among `urls`. The panel opens each time, because the TV has to be
+    /// Plays the first video among `urls`, and the others after it. The panel opens each time, because the TV has to be
     /// picked again for every playback (docs/sony-test-results.md, row 9).
     func open(_ urls: [URL]) {
         panel.show()
@@ -186,18 +188,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .quit: NSApp.terminate(nil)
         case .selectAudio(let id): controller.selectAudio(id)
         case .selectSubtitle(let id): controller.selectSubtitle(id)
+        case .moveSubtitles(let seconds): controller.moveSubtitles(by: seconds)
+        case .resetSubtitleTiming: controller.setSubtitleDelay(0)
+        case .playNext: controller.playNext()
+        case .playRecent(let id):
+            panel.show()
+            controller.playRecent(id)
+        case .clearRecents: controller.history.clear()
         }
     }
 
     func chooseVideo() {
         NSApp.activate()
         let panel = NSOpenPanel()
-        panel.message = "Choose a video to play on your TV"
+        panel.message = "Choose a video to play on your TV, or several to play in order"
         panel.prompt = "Open"
         panel.allowedContentTypes = VideoFiles.contentTypes
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
-            open([url])
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK {
+            open(panel.urls)
         }
     }
 

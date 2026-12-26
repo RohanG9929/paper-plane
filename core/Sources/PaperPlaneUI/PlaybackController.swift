@@ -10,10 +10,17 @@ public struct PlaybackSettings: Equatable, Sendable {
     /// Draw text subtitles into the picture instead of offering them as tracks, for TVs that
     /// don't show subtitle tracks.
     public var alwaysBurnInSubtitles: Bool
+    /// When a file ends with nothing queued, go on to the next episode in its folder.
+    public var playsNextEpisode: Bool
+    /// Keep what was played and where it was left.
+    public var remembersPlayback: Bool
 
-    public init(profile: OutputProfile = .default, alwaysBurnInSubtitles: Bool = false) {
+    public init(profile: OutputProfile = .default, alwaysBurnInSubtitles: Bool = false, playsNextEpisode: Bool = true,
+                remembersPlayback: Bool = true) {
         self.profile = profile
         self.alwaysBurnInSubtitles = alwaysBurnInSubtitles
+        self.playsNextEpisode = playsNextEpisode
+        self.remembersPlayback = remembersPlayback
     }
 }
 
@@ -23,6 +30,8 @@ public struct StreamRequest: Sendable {
     public var audio: TrackRef?
     public var burnIn: SubtitleOption?
     public var subtitles: SubtitleFiles?
+    /// Seconds later than their files say to show text subtitles; negative is earlier.
+    public var subtitleDelay = 0.0
 }
 
 /// Plays one video at a time on the TV: probe → plan → transcode → serve → AVPlayer → AirPlay
@@ -54,6 +63,10 @@ public final class PlaybackController {
         public var updateYtDlp: @Sendable () async throws -> Bool
         /// Updates yt-dlp if a day has passed since the last check.
         public var updateYtDlpIfDue: @Sendable () async -> Bool
+        /// Runs yt-dlp once, so the first link doesn't wait for macOS to check it.
+        public var warmUpYtDlp: @Sendable () async -> Void
+        /// The episode after a file, in its folder.
+        public var nextEpisode: @Sendable (URL) async -> URL?
 
         public init(
             tools: @escaping @Sendable () -> ToolPaths?, host: @escaping @Sendable () -> String?,
@@ -66,7 +79,7 @@ public final class PlaybackController {
             startStream: @escaping @Sendable (StreamPipeline, PlaybackMedia, StreamRequest) async throws -> ServedStream
                 = { pipeline, media, request in
                     try await pipeline.start(media, at: request.start, audio: request.audio, burnIn: request.burnIn,
-                                             subtitles: request.subtitles)
+                                             subtitles: request.subtitles, subtitleDelay: request.subtitleDelay)
                 },
             thumbnail: @escaping @Sendable (ToolPaths, URL, Double?) async -> Data? = { tools, url, duration in
                 await Thumbnail.jpeg(tools: tools, input: .init(url: url), at: Thumbnail.moment(duration: duration))
@@ -77,7 +90,9 @@ public final class PlaybackController {
                 throw YtDlpFailure.missing
             },
             updateYtDlp: @escaping @Sendable () async throws -> Bool = { false },
-            updateYtDlpIfDue: @escaping @Sendable () async -> Bool = { false }
+            updateYtDlpIfDue: @escaping @Sendable () async -> Bool = { false },
+            warmUpYtDlp: @escaping @Sendable () async -> Void = {},
+            nextEpisode: @escaping @Sendable (URL) async -> URL? = { NextEpisode.after($0) }
         ) {
             self.tools = tools
             self.host = host
@@ -92,6 +107,8 @@ public final class PlaybackController {
             self.resolvePage = resolvePage
             self.updateYtDlp = updateYtDlp
             self.updateYtDlpIfDue = updateYtDlpIfDue
+            self.warmUpYtDlp = warmUpYtDlp
+            self.nextEpisode = nextEpisode
         }
 
         /// The app's own: the ffmpeg and yt-dlp in its bundle and the Mac's LAN address. Only a
@@ -115,10 +132,16 @@ public final class PlaybackController {
                 resolvePage: { page, cookie, title in
                     guard let copy = copies.current() else { throw YtDlpFailure.missing }
                     return try await YtDlp.resolve(page: page, cookie: cookie, executable: copy.executable,
-                                                   cacheFolder: cache, ffmpeg: tools()?.ffmpeg, fallbackTitle: title)
+                                                   cacheFolder: cache, ffmpeg: tools()?.ffmpeg,
+                                                   deno: ToolPaths.deno(inBundle: bundleURL), fallbackTitle: title)
                 },
                 updateYtDlp: { updatesYtDlp ? try await updater.updateAfterFailure() : false },
-                updateYtDlpIfDue: { updatesYtDlp ? await updater.updateIfDue() : false })
+                updateYtDlpIfDue: { updatesYtDlp ? await updater.updateIfDue() : false },
+                warmUpYtDlp: {
+                    if let copy = copies.current() {
+                        await YtDlp.warmUp(executable: copy.executable)
+                    }
+                })
         }
     }
 
@@ -181,6 +204,16 @@ public final class PlaybackController {
     public internal(set) var subtitle: String?
     /// Set while a new session starts for a seek or a track change: "Moving to 1:02:03…".
     public internal(set) var loading: String?
+    /// How much later than their file says the text subtitles show, in seconds; negative is earlier.
+    public internal(set) var subtitleDelay = 0.0
+    /// The videos waiting their turn. They stay when what's playing is stopped or replaced.
+    public internal(set) var upNext: [QueueItem] = []
+    /// The episode after the playing file, which plays when the queue is empty.
+    public internal(set) var nextEpisode: QueueItem?
+    /// The video went on from where it was left, and the notice saying so is still up.
+    public private(set) var offersStartOver = false
+    /// What was played before, and where it was left.
+    public let history: WatchHistory
     /// The saved details of the last failure, for Show Log.
     public private(set) var failureLog: URL?
     public var volume = 1.0 {
@@ -196,8 +229,24 @@ public final class PlaybackController {
     @ObservationIgnored var userPaused = false
     @ObservationIgnored var media: PlaybackMedia?
     @ObservationIgnored var stream: ServedStream?
+    /// What's playing, when it can be opened again.
+    @ObservationIgnored var source: VideoSource?
+    /// It has been on a TV: there's something to remember.
+    @ObservationIgnored var hasPlayed = false
+    @ObservationIgnored var lastRemembered = ContinuousClock.now
+    /// It has played to its end.
+    @ObservationIgnored var hasEnded = false
+    /// The site stopped sending it, so its end isn't the film's.
+    @ObservationIgnored var stoppedPartWay = false
+    @ObservationIgnored var prepared: PreparedVideo?
     /// The text subtitles as WebVTT, once converted.
     @ObservationIgnored var subtitleFiles: SubtitleFiles?
+    /// Whether the converting is over, whatever came of it.
+    @ObservationIgnored var subtitlesAreRead = false
+    /// The subtitles a session was started for because they came late.
+    @ObservationIgnored var lateSubtitles: String?
+    /// Waits for the last of several nudges.
+    @ObservationIgnored var movingSubtitles: Task<Void, Never>?
     @ObservationIgnored var extracting: Task<SubtitleFiles?, Never>?
     @ObservationIgnored private var starting: Task<PlayReply, Never>?
     /// A new session for a seek or a track change. Work for a playback or session that has
@@ -206,6 +255,8 @@ public final class PlaybackController {
     /// While a seek's new session starts: where it goes. The old session plays on meanwhile,
     /// so the clock and the converted-video window leave it alone.
     @ObservationIgnored var seekTarget: Double?
+    /// The session being started has other tracks, so going back to the old one won't do.
+    @ObservationIgnored var changesTracks = false
     /// Where a seek within the session is heading, until the TV gets there or `until` passes. The
     /// player reports the old position meanwhile, which another skip mustn't count from.
     @ObservationIgnored var heading: (target: Double, until: ContinuousClock.Instant)?
@@ -228,6 +279,7 @@ public final class PlaybackController {
     /// Watch the current item for the player refusing it or stalling for good.
     @ObservationIgnored private var itemStatus: NSKeyValueObservation?
     @ObservationIgnored private var itemFailure: (any NSObjectProtocol)?
+    @ObservationIgnored private var itemEnd: (any NSObjectProtocol)?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private let sleep = SleepAssertion()
     @ObservationIgnored let log = Logger(subsystem: "dev.paperplane.app", category: "playback")
@@ -236,8 +288,10 @@ public final class PlaybackController {
     /// once it has been dismissed, to remember that. Likewise `showsTVHelp` and `tvChosen`, for
     /// the hint on choosing the TV.
     public init(environment: Environment, showsWelcome: Bool, welcomeSeen: @escaping @MainActor () -> Void,
-                showsTVHelp: Bool = true, tvChosen: @escaping @MainActor () -> Void = {}) {
+                showsTVHelp: Bool = true, tvChosen: @escaping @MainActor () -> Void = {},
+                history: WatchHistory = WatchHistory()) {
         self.environment = environment
+        self.history = history
         self.showsWelcome = showsWelcome
         self.welcomeSeen = welcomeSeen
         self.showsTVHelp = showsTVHelp
@@ -251,7 +305,12 @@ public final class PlaybackController {
             },
             player.observe(\.timeControlStatus) { [weak self] player, _ in
                 let paused = player.timeControlStatus == .paused
-                Task { @MainActor in self?.isPaused = paused }
+                Task { @MainActor in
+                    self?.isPaused = paused
+                    if paused {
+                        self?.stoppedByItself()
+                    }
+                }
             },
         ]
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) {
@@ -277,17 +336,40 @@ public final class PlaybackController {
     // MARK: - Commands
 
     /// Plays the first video among `urls`, else the first web link (dragged from a browser),
-    /// replacing whatever is playing. With neither among them, what's playing carries on and a
-    /// notice says why nothing happened.
+    /// replacing whatever is playing. The others play after it, before anything already queued.
+    /// With neither among them, what's playing carries on and a notice says why nothing happened.
     public func play(_ urls: [URL]) {
         dismissWelcome()
-        if let url = VideoFiles.videos(in: urls).first {
-            let input = ResolvedInput.file(url)
-            begin(title: input.title, from: .file) { await self.start(input, at: 0) }
-        } else if let link = urls.lazy.filter({ !$0.isFileURL }).compactMap({ Links.webLink(in: $0.absoluteString) }).first {
-            playLink(link.absoluteString)
+        let items = Self.items(in: urls)
+        if let item = items.first {
+            upNext.insert(contentsOf: items.dropFirst(), at: 0)
+            open(item, keeping: nil)
         } else if let first = urls.first {
             show(notice: "“\(first.lastPathComponent)” isn't a video file.")
+        }
+    }
+
+    /// Plays `item` from where it was left, straight away if it has been got ready. `preference` is
+    /// the languages chosen for the episode before it.
+    func open(_ item: QueueItem, keeping preference: TrackPreference?) {
+        // Taken before begin() stops the current video, and with it anything else got ready.
+        let prepared = prepared?.item.source == item.source ? prepared : nil
+        if prepared != nil {
+            self.prepared = nil
+        }
+        switch item.source {
+        case .file(let url):
+            begin(title: item.title, from: .file, source: item.source) {
+                await self.start(.file(url), at: nil, keeping: preference, ready: await prepared?.ready?.value)
+            }
+        case .link(let url):
+            if let input = Links.direct(url) {
+                begin(title: item.title, from: .link, source: item.source) { await self.start(input, at: nil) }
+            } else {
+                begin(title: item.title, from: .link, source: item.source) {
+                    await self.start(page: url, cookie: nil, title: item.title, at: nil, known: await prepared?.page?.value)
+                }
+            }
         }
     }
 
@@ -299,12 +381,7 @@ public final class PlaybackController {
             show(notice: "Copy a link to a video first, then choose Play Copied Link.")
             return
         }
-        if let input = Links.direct(url) {
-            begin(title: input.title, from: .link) { await self.start(input, at: 0) }
-        } else {
-            let title = Links.placeholderTitle(for: url)
-            begin(title: title, from: .link) { await self.start(page: url, cookie: nil, title: title, at: nil) }
-        }
+        open(QueueItem(.link(url)), keeping: nil)
     }
 
     /// Plays a video sent from the browser (spec §5.3), `startAt` seconds in, and answers once
@@ -340,7 +417,7 @@ public final class PlaybackController {
 
     /// Replaces whatever is playing with what `start` starts, titled `title` until it knows better.
     @discardableResult
-    private func begin(title: String, from origin: VideoOrigin,
+    private func begin(title: String, from origin: VideoOrigin, source: VideoSource? = nil,
                        _ start: @escaping @MainActor () async -> PlayReply) -> Task<PlayReply, Never> {
         dismissWelcome()
         dismissNotice()
@@ -351,6 +428,7 @@ public final class PlaybackController {
         stop(keepingPlayerItem: true)
         self.title = title
         self.origin = origin
+        self.source = source
         phase = .preparing
         let task = Task { await start() }
         starting = task
@@ -362,6 +440,9 @@ public final class PlaybackController {
         userPaused = !isPaused
         if userPaused {
             player.pause()
+            remember()
+        } else if hasEnded, !isLive {
+            seek(toMovieTime: 0) // again from the beginning
         } else {
             player.play()
         }
@@ -377,6 +458,10 @@ public final class PlaybackController {
     /// the chosen TV — carries to the next video, which replaces the item directly. It's set only
     /// by `begin()`, where another video is about to take over.
     private func stop(keepingPlayerItem: Bool) {
+        remember()
+        discardPrepared()
+        movingSubtitles?.cancel()
+        movingSubtitles = nil
         // A cancelled start or session change cleans up after itself (stopping ffmpeg, deleting
         // its folder); a stream has to be stopped, and converted subtitles deleted. Either way
         // shutDown() waits for it.
@@ -403,7 +488,15 @@ public final class PlaybackController {
         self.extracting = nil
         self.proxy = nil
         media = nil
+        source = nil
+        hasPlayed = false
+        hasEnded = false
+        stoppedPartWay = false
+        nextEpisode = nil
         subtitleFiles = nil
+        subtitlesAreRead = false
+        lateSubtitles = nil
+        subtitleDelay = 0
         watchingEvents?.cancel()
         watchingEvents = nil
         player.pause()
@@ -428,6 +521,7 @@ public final class PlaybackController {
         subtitle = nil
         loading = nil
         seekTarget = nil
+        changesTracks = false
         heading = nil
         failureLog = nil
         segments = []
@@ -447,16 +541,19 @@ public final class PlaybackController {
         hidingNotice?.cancel()
         hidingNotice = nil
         notice = nil
+        offersStartOver = false
     }
 
-    func show(notice message: String) {
+    func show(notice message: String, offeringStartOver: Bool = false) {
         hidingNotice?.cancel()
         notice = message
-        let duration = noticeDuration
+        offersStartOver = offeringStartOver
+        let duration = offeringStartOver ? noticeDuration * 2 : noticeDuration
         hidingNotice = Task { [weak self] in
             try? await Task.sleep(for: duration)
             guard !Task.isCancelled else { return }
             self?.notice = nil
+            self?.offersStartOver = false
         }
     }
 
@@ -465,6 +562,7 @@ public final class PlaybackController {
     public func shutDown() async {
         stop()
         await cleanup?.value
+        await history.flush()
     }
 
     /// Runs `work` after the cleanup already queued; shutDown() waits for all of it.
@@ -478,9 +576,18 @@ public final class PlaybackController {
 
     // MARK: - Starting
 
-    /// Probes `input` and starts its first session `startAt` seconds in (at the live edge for a
-    /// live stream). Returns the browser's answer: ok once the video waits for the TV.
-    private func start(_ input: ResolvedInput, at startAt: Double) async -> PlayReply {
+    /// Probes `input` and starts its first session `startAt` seconds in, or for nil where it was
+    /// left (at the live edge for a live stream). Returns the browser's answer: ok once the video
+    /// waits for the TV. `ready` is what was done of this in advance.
+    private func start(_ input: ResolvedInput, at startAt: Double?, keeping preference: TrackPreference? = nil,
+                       ready: PreparedVideo.Ready? = nil) async -> PlayReply {
+        // Whatever of it isn't taken over below is cleaned up.
+        var unused = ready
+        defer {
+            if let unused {
+                afterwards { await unused.discard() }
+            }
+        }
         do {
             let pipeline = try self.pipeline()
             var input = input
@@ -494,7 +601,8 @@ public final class PlaybackController {
                 self.proxy = proxy
                 input = proxy.input
             }
-            let media = try await environment.probe(pipeline, input)
+            try Task.checkCancellation()
+            let media = if let ready { ready.media } else { try await environment.probe(pipeline, input) }
             try Task.checkCancellation()
             self.media = media
             duration = media.info.duration
@@ -506,11 +614,29 @@ public final class PlaybackController {
             subtitleChoices = media.subtitles.map {
                 RemoteState.Choice(id: $0.id, name: media.subtitleNames[$0.id] ?? $0.displayName)
             }
-            startExtractingSubtitles(media, with: pipeline)
-            // Subtitles are off unless the file marks a track as forced (spec §4, step 2).
-            subtitle = media.subtitles.first(where: \.isForced)?.id
-            // (A live stream starts at its live edge whatever this says: see request(at:).)
-            let stream = try await environment.startStream(pipeline, media, try await request(at: playable(startAt)))
+            if let files = unused?.subtitleFiles {
+                unused?.subtitleFiles = nil
+                subtitleFiles = files
+                subtitlesAreRead = true
+                extracting = Task { files } // stop() deletes them
+            } else {
+                startExtractingSubtitles(media, with: pipeline)
+            }
+            let opening = Self.opening(media, startAt: startAt, entry: source.flatMap { history.entry(for: $0) },
+                                       preference: preference)
+            audio = opening.audio
+            subtitle = opening.subtitle
+            subtitleDelay = opening.subtitleDelay
+            findNextEpisode()
+            let stream: ServedStream
+            if let ready, ready.opening == opening, ready.settings == environment.settings(), let prepared = unused?.stream {
+                unused?.stream = nil
+                stream = prepared
+                stream.session.resume()
+            } else {
+                // (A live stream starts at its live edge whatever this says: see request(at:).)
+                stream = try await environment.startStream(pipeline, media, try await request(at: playable(opening.start)))
+            }
             guard !Task.isCancelled else {
                 await stream.stop()
                 return replaced
@@ -518,7 +644,11 @@ public final class PlaybackController {
             adopt(stream)
             phase = .waitingForTV
             externalPlaybackChanged()
+            if opening.isResumed {
+                show(notice: "Resumed from \(TimeText.clock(opening.start)).", offeringStartOver: true)
+            }
             networkChanged() // in case the address changed while this started
+            addLateSubtitles()
             // A web stream's artwork would mean fetching more from the site than playing needs.
             if !input.isWeb, let url = input.inputs.first?.url,
                let jpeg = await environment.thumbnail(pipeline.tools, url, duration), self.stream === stream {
@@ -545,18 +675,19 @@ public final class PlaybackController {
     }
 
     /// Asks yt-dlp for `page`'s video, then starts it.
-    private func start(page: URL, cookie: String?, title: String, at startAt: Double?) async -> PlayReply {
+    private func start(page: URL, cookie: String?, title: String, at startAt: Double?,
+                       known: ResolvedPage? = nil) async -> PlayReply {
         let resolved: ResolvedPage
         do {
             // With no network there's nothing to ask (and the TV couldn't reach the Mac anyway).
             guard environment.host() != nil else { throw PlaybackError.offline }
-            resolved = try await resolve(page, cookie: cookie, title: title)
+            resolved = if let known { known } else { try await resolve(page, cookie: cookie, title: title) }
             try Task.checkCancellation()
         } catch {
             return failedToStart(title, error)
         }
         self.title = resolved.input.title
-        return await start(resolved.input, at: startAt ?? resolved.startTime ?? 0)
+        return await start(resolved.input, at: startAt ?? resolved.startTime)
     }
 
     /// yt-dlp, and once more if it failed and an update brought a newer one (spec §6). A newer
@@ -573,9 +704,13 @@ public final class PlaybackController {
         }
     }
 
-    /// Updates yt-dlp if a day has passed since the last check (spec §5.3).
-    public func updateYtDlpIfDue() async {
-        _ = await environment.updateYtDlpIfDue()
+    /// Has yt-dlp ready for the first link, and updates it if a day has passed since the last check
+    /// (spec §5.3).
+    public func prepareYtDlp() async {
+        await environment.warmUpYtDlp()
+        if await environment.updateYtDlpIfDue() {
+            await environment.warmUpYtDlp()
+        }
     }
 
     /// The answer for a start that stop() or a newer video cancelled.
@@ -585,11 +720,16 @@ public final class PlaybackController {
 
     /// A pipeline with the current tools, address and settings.
     func pipeline() throws -> StreamPipeline {
+        try pipeline(traffic: proxy?.traffic)
+    }
+
+    /// The same for another video, whose downloads aren't this one's.
+    func pipeline(traffic: TVTraffic?) throws -> StreamPipeline {
         guard let tools = environment.tools() else { throw PlaybackError.noFFmpeg }
         guard let host = environment.host() else { throw PlaybackError.offline }
         var pipeline = StreamPipeline(tools: tools, folders: environment.folders, profile: environment.settings().profile,
                                       host: host)
-        pipeline.traffic = proxy?.traffic
+        pipeline.traffic = traffic
         return pipeline
     }
 
@@ -602,6 +742,8 @@ public final class PlaybackController {
             let files = try? await environment.extractSubtitles(pipeline, media)
             if !Task.isCancelled { // stop() cancels it along with its playback
                 self?.subtitleFiles = files
+                self?.subtitlesAreRead = true
+                self?.addLateSubtitles()
             }
             return files
         }
@@ -613,7 +755,10 @@ public final class PlaybackController {
         log.info("Serving \(stream.title, privacy: .private) at \(stream.url.absoluteString, privacy: .private)")
         self.stream = stream
         audio = stream.plan.audio
-        movieTime = stream.session.offset
+        movieTime = stream.session.offset + stream.session.startPosition
+        changesTracks = false
+        hasEnded = false
+        stoppedPartWay = false
         heading = nil
         convertedEnd = nil
         segments = []
@@ -683,6 +828,7 @@ public final class PlaybackController {
     }
 
     private func showSiteStoppedPartWay() {
+        stoppedPartWay = true
         guard proxy?.siteIsLimiting != true else {
             show(notice: "The site stopped sending this video part-way through: it's had too many requests. Try again later for the rest.")
             return
@@ -710,6 +856,7 @@ public final class PlaybackController {
         if active {
             guard phase == .waitingForTV else { return }
             phase = .onTV
+            hasPlayed = true
             if showsTVHelp {
                 showsTVHelp = false
                 tvChosen()
@@ -719,14 +866,15 @@ public final class PlaybackController {
             proxy?.traffic.expectFetch()
             guard !resumesPaused else { return } // the user had paused it before the TV dropped out
             player.play()
-            if Self.seeksToStartOnTV, movieTime <= (stream?.session.offset ?? 0) + 1 {
+            if Self.seeksToStartOnTV, let session = stream?.session, movieTime <= session.offset + session.startPosition + 1 {
                 // Don't wait for the completion handler: over AirPlay it reports finished == false
                 // even when the TV did seek (docs/sony-test-results.md, row 7b).
-                player.seek(to: .zero)
+                seekToStart(of: session)
             }
         } else if phase == .onTV {
             // The TV went away. Never carry on playing on the Mac.
             player.pause()
+            remember()
             tvWentAway = true
             phase = .waitingForTV
         }
@@ -740,7 +888,19 @@ public final class PlaybackController {
             NotificationCenter.default.removeObserver(itemFailure)
         }
         itemFailure = nil
+        if let itemEnd {
+            NotificationCenter.default.removeObserver(itemEnd)
+        }
+        itemEnd = nil
         guard let item else { return }
+        itemEnd = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.player.currentItem === item else { return }
+                self.reachedEnd()
+            }
+        }
         itemStatus = item.observe(\.status) { [weak self] item, _ in
             guard item.status == .failed else { return }
             let error = item.error
@@ -784,6 +944,10 @@ public final class PlaybackController {
         heading = nil
         movieTime = reached
         manageWindow()
+        prepareNextIfDue()
+        if !isPaused, ContinuousClock.now - lastRemembered > .seconds(5) {
+            remember() // in case the Mac loses power
+        }
     }
 
     private func updateSleep() {
@@ -866,7 +1030,7 @@ enum PlaybackError: Error {
         case YtDlpFailure.timedOut: "The site took too long to answer. Try again."
         case YtDlpFailure.unreachable: "Paper Plane couldn't reach the site. Check your connection, then try again."
         case YtDlpFailure.needsJavaScriptRuntime:
-            "YouTube now needs Deno to give Paper Plane this video. Install it with \"brew install deno\" in Terminal, then try again."
+            "YouTube has changed how it sends videos, and this copy of Paper Plane can't follow. Get the latest version, then try again."
         case YtDlpFailure.failed(let reason?, _): "Paper Plane couldn't get this video: \(reason)"
         case YtDlpFailure.failed: "Paper Plane couldn't get this video from the page."
         case MediaProbeError.protectedContent: "This video is protected, so Paper Plane can't play it."

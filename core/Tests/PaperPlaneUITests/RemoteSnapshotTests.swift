@@ -48,7 +48,24 @@ struct RemoteSnapshotTests {
         live.duration = nil
         live.converted = nil
         live.isLive = true
+        let recents = [
+            RemoteState.Recent(id: "1", title: "The Grand Budapest Hotel", fraction: 0.35, note: "1 h 5 min left"),
+            RemoteState.Recent(id: "2", title: "Severance S02E04 Woe’s Hollow 1080p WEB-DL", fraction: 1, note: "Watched"),
+            RemoteState.Recent(id: "3", title: "Big Buck Bunny", fraction: 0.8, note: "2 min left"),
+        ]
+        var queue = movie
+        queue.upNext = [.init(title: "Moonrise Kingdom"), .init(title: "The French Dispatch"), .init(title: "youtube.com")]
+        var episode = movie
+        episode.title = "Severance S02E04"
+        episode.upNext = [.init(title: "Severance S02E05", isNextEpisode: true)]
+        var resumed = movie
+        resumed.notice = "Resumed from 20:34."
+        resumed.offersStartOver = true
         return [
+            ("recents", RemoteState(recents: recents)),
+            ("up-next", queue),
+            ("next-episode", episode),
+            ("resumed", resumed),
             ("welcome", RemoteState(showsWelcome: true)),
             ("idle", RemoteState()),
             ("preparing", preparing),
@@ -109,6 +126,52 @@ struct RemoteSnapshotTests {
                 try png.write(to: folder.appendingPathComponent("remote-\(name)-\(scheme == .dark ? "dark" : "light").png"))
             }
         }
+    }
+
+    /// What shows only for a moment: videos dragged over the window, and the subtitles' timing.
+    @Test func rendersWhatOnlyShowsForAMoment() throws {
+        let folder = ProcessInfo.processInfo.environment["PAPERPLANE_SNAPSHOT_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent("paperplane-snapshots-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for scheme in [ColorScheme.light, .dark] {
+            let views: [(String, AnyView)] = [
+                ("drop-now", AnyView(DropChoice(place: .now).frame(width: 420, height: 320))),
+                ("drop-up-next", AnyView(DropChoice(place: .upNext).frame(width: 420, height: 320))),
+            ]
+            for (name, view) in views {
+                let renderer = ImageRenderer(content: view.environment(\.colorScheme, scheme))
+                renderer.scale = 2
+                let image = try #require(renderer.cgImage, "\(name) didn't render")
+                #expect(image.width == 840)
+                let png = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+                try png.write(to: folder.appendingPathComponent("remote-\(name)-\(scheme == .dark ? "dark" : "light").png"))
+            }
+        }
+        // These have a scroll view and small AppKit buttons, which AppKit has to draw.
+        var longQueue = RemoteState(phase: .playing, title: "Severance S02E01", duration: 3_000)
+        longQueue.upNext = (2...9).map { .init(title: "Severance S02E0\($0)") }
+        let drawn: [(String, AnyView)] = [
+            ("subtitle-timing", AnyView(SubtitleTiming(delay: 1.5, set: { _ in }, done: {}).frame(width: 380).padding(20))),
+            ("up-next-long", AnyView(UpNextList(state: longQueue, actions: RemoteActions()).frame(width: 420))),
+        ]
+        for (name, view) in drawn {
+            let host = NSHostingView(rootView: view.background(.background))
+            host.appearance = NSAppearance(named: .aqua)
+            host.frame = NSRect(origin: .zero, size: host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            #expect(bitmap.pixelsWide >= 420)
+            try #require(bitmap.representation(using: .png, properties: [:]))
+                .write(to: folder.appendingPathComponent("remote-\(name).png"))
+        }
+    }
+
+    /// Dropped files and links arrive in the order they were dragged.
+    @Test func readsWhatWasDropped() async {
+        let urls = [URL(fileURLWithPath: "/Movies/B é.mkv"), URL(fileURLWithPath: "/Movies/A.mkv"), URL(string: "https://example.com/v")!]
+        let dropped = await VideoDrop.urls(from: urls.map { NSItemProvider(object: $0 as NSURL) })
+        #expect(dropped == urls)
     }
 
     /// Settings is all AppKit-backed switches, which ImageRenderer can't draw, so AppKit draws

@@ -28,8 +28,15 @@ extension ResolvedInput.Input {
 }
 
 extension ConversionPlan {
-    /// HLS segment length target, in seconds.
-    public static let segmentSeconds = 6
+    /// HLS segment length target, in seconds. Copying a file makes minutes of video in a moment, so
+    /// its segments can be long. Where each second has to be converted or fetched first, short ones
+    /// have the TV playing sooner: it can start once it has two.
+    static let longSegmentSeconds = 6
+    static let shortSegmentSeconds = 2
+
+    func segmentSeconds(for input: ResolvedInput) -> Int {
+        if case .copy = videoAction, !input.isWeb { Self.longSegmentSeconds } else { Self.shortSegmentSeconds }
+    }
 
     /// HDR → SDR tone mapping chain. Needs an ffmpeg built with zimg (`zscale`).
     static let toneMapFilter =
@@ -41,7 +48,13 @@ extension ConversionPlan {
     /// starting `start` seconds into the media. A `trim` drops every packet, on every track,
     /// before that time, so a hidden lead-in never reaches the TV (`Transcoder.leadInStart`).
     public func ffmpegArguments(input: ResolvedInput, start: Double, output: URL, trim: Double? = nil) -> [String] {
+        // No -hwaccel: on every core ffmpeg's own decoders reach a place between keyframes twice as
+        // fast as the Mac's video decoder, and the encoder is what limits the rest.
         var args = ffmpegQuietArguments + input.ffmpegInputArguments(seek: start)
+        if audio == nil {
+            // Apple's player never starts a stream that has no sound at all, so it gets silence.
+            args += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+        }
 
         var filters = burnIn == .text ? ["subtitles=f=\(HLSFileNames.burnInSubtitles)"] : []
         if case .encode(let encode) = videoAction, encode.toneMapToSDR {
@@ -72,7 +85,7 @@ extension ConversionPlan {
         if let audio {
             args += ["-map", audio.mapSpecifier]
         } else {
-            args += ["-an"]
+            args += ["-map", "\(input.inputs.count):0", "-shortest"]
         }
         args += ["-map_chapters", "-1"]
         if let trim {
@@ -83,7 +96,7 @@ extension ConversionPlan {
         args += ["-max_muxing_queue_size", "4096"]
         args += [
             "-f", "hls",
-            "-hls_time", String(Self.segmentSeconds),
+            "-hls_time", String(segmentSeconds(for: input)),
             "-hls_playlist_type", "event",
             "-hls_segment_type", "fmp4",
             "-hls_fmp4_init_filename", HLSFileNames.initSegment,
@@ -105,9 +118,9 @@ extension ConversionPlan {
             var args: [String]
             switch (encode.encoder, encode.keepHDR) {
             case (.h264, _):
-                args = ["-c:v", "h264_videotoolbox", "-profile:v", "high", "-pix_fmt", "yuv420p"]
+                args = ["-c:v", "h264_videotoolbox", "-profile:v", "high", "-pix_fmt", "nv12"]
             case (.hevc, nil):
-                args = ["-c:v", "hevc_videotoolbox", "-tag:v", "hvc1", "-profile:v", "main", "-pix_fmt", "yuv420p"]
+                args = ["-c:v", "hevc_videotoolbox", "-tag:v", "hvc1", "-profile:v", "main", "-pix_fmt", "nv12"]
             case (.hevc, let hdr?):
                 args = ["-c:v", "hevc_videotoolbox", "-tag:v", "hvc1", "-profile:v", "main10", "-pix_fmt", "p010le",
                         "-color_primaries", "bt2020", "-colorspace", "bt2020nc",
@@ -115,8 +128,10 @@ extension ConversionPlan {
             }
             args += [
                 "-allow_sw", "1",
+                "-prio_speed", "1", // about 1.7 times as fast at 4K
                 "-b:v", String(encode.bitrate),
-                "-force_key_frames", "expr:gte(t,n_forced*\(Self.segmentSeconds))",
+                "-g", String(Int((frameRate ?? 60).rounded(.up)) * Self.shortSegmentSeconds),
+                "-force_key_frames", "expr:gte(t,n_forced*\(Self.shortSegmentSeconds))",
             ]
             return args
         }
@@ -124,7 +139,7 @@ extension ConversionPlan {
 
     private func audioArguments() -> [String] {
         switch audioAction {
-        case nil: return []
+        case nil: return ["-c:a", "aac", "-b:a", "64k"] // the silence
         // AAC from MPEG-TS has ADTS headers fMP4 can't hold; the filter passes other AAC through.
         case .copy(.aac): return ["-c:a", "copy", "-bsf:a", "aac_adtstoasc"]
         case .copy: return ["-c:a", "copy"]

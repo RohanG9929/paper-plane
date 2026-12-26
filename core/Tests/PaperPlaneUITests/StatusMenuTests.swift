@@ -53,6 +53,20 @@ struct StatusMenuTests {
         #expect(StatusMenu.items(for: playing).map(\.title) == ["Movie", "Pause", "Stop", "Subtitles", "-"] + Self.always)
     }
 
+    @Test func whatIsNextAndWhatWasPlayedAreInTheMenu() {
+        let state = RemoteState(phase: .playing, title: "Movie", subtitleChoices: [.init(id: "s1", name: "English")], subtitle: "s1",
+                                subtitleDelay: 0.5, upNext: [.init(title: "Next Movie"), .init(title: "Another")],
+                                recents: [.init(id: "file:/a", title: "Old Movie", fraction: 0.5, note: "50 min left")])
+        let items = StatusMenu.items(for: state)
+        #expect(items.map(\.title).prefix(5) == ["Movie", "Pause", "Play Next: Next Movie", "Stop", "Subtitles"])
+        #expect(items[2].command == .playNext)
+        #expect(items[4].submenu?.map(\.title) == ["Off", "English", "-", "Show Earlier", "Show Later", "Reset Timing (0.5 s later)"])
+        #expect(items[4].submenu?[4].command == .moveSubtitles(0.25))
+        let recents = items.first { $0.title == "Recently Played" }?.submenu
+        #expect(recents?.map(\.title) == ["Old Movie", "-", "Clear"])
+        #expect(recents?.first?.command == .playRecent("file:/a"))
+    }
+
     @Test func aFailureOffersToDismissIt() {
         let items = StatusMenu.items(for: RemoteState(phase: .failed("Broken."), title: "Movie"))
         #expect(items.map(\.title) == ["Movie", "Dismiss", "-"] + Self.always)

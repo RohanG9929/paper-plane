@@ -1,13 +1,17 @@
 import Foundation
 
-/// The native messaging manifests that let Chrome and Brave start the helper (spec §5.2).
+/// The native messaging manifests that let Chrome, and the browsers built on it, start the helper
+/// (spec §5.2).
 public enum BrowserHosts {
     public static let name = "dev.paperplane.host"
     /// The extension's ID, which Chrome derives from the public key in
     /// extension/static/manifest.json. Only this extension may start the helper.
     public static let extensionID = "napcmmglefncoieikecpjmdopmagllcg"
-    /// Chrome's and Brave's folders in Application Support.
-    static let browsers = ["Google/Chrome", "BraveSoftware/Brave-Browser"]
+    /// The browsers' folders in Application Support: Chrome, Brave, Edge, Arc and Vivaldi. Each
+    /// looks for the manifests beside its profiles.
+    static let browsers = [
+        "Google/Chrome", "BraveSoftware/Brave-Browser", "Microsoft Edge", "Arc/User Data", "Vivaldi",
+    ]
 
     public static var standardApplicationSupport: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

@@ -3,7 +3,7 @@ import { videosInFrame, type Candidate, type FrameVideo } from "./detector";
 import type { Format } from "./classify";
 import { primaryVideo, seconds } from "./videos";
 
-/** The native messaging host the app installs for Chrome and Brave. */
+/** The native messaging host the app installs for Chrome and the browsers built on it. */
 export const hostName = "dev.paperplane.host";
 
 export interface PlayMessage {

@@ -2,8 +2,9 @@ import Foundation
 
 /// The master playlist Paper Plane hands to the player (`master.m3u8`). It points at ffmpeg's
 /// `index.m3u8` and adds what ffmpeg can't:
-/// - `EXT-X-START:TIME-OFFSET=0`, so a still-growing playlist starts at its beginning instead of
-///   its live edge (docs/sony-test-results.md, row 7a).
+/// - `EXT-X-START`, so a still-growing playlist starts at its beginning, or a little way in when
+///   the session begins before the place asked for, instead of at its live edge
+///   (docs/sony-test-results.md, row 7a).
 /// - `CODECS`, `RESOLUTION`, `FRAME-RATE` and `VIDEO-RANGE`, which Apple's HLS authoring spec
 ///   asks for and which tell the TV up front that a stream is HDR. AVFoundation refuses a
 ///   `VIDEO-RANGE=PQ` variant that has no `FRAME-RATE`, and refuses HDR video declared as SDR.
@@ -23,7 +24,7 @@ enum MasterPlaylist {
     }
 
     static func text(bandwidth: Int, initSegment: InitSegment, frameRate: Double?, videoRange: VideoRange,
-                     subtitles: [Subtitle] = []) -> String {
+                     subtitles: [Subtitle] = [], startPosition: Double = 0) -> String {
         var attributes = ["BANDWIDTH=\(bandwidth)"]
         if let codecs = initSegment.codecs {
             attributes.append("CODECS=\"\(codecs.joined(separator: ","))\"")
@@ -53,7 +54,8 @@ enum MasterPlaylist {
             "#EXTM3U",
             "#EXT-X-VERSION:7",
             "#EXT-X-INDEPENDENT-SEGMENTS",
-            "#EXT-X-START:TIME-OFFSET=0",
+            startPosition > 0 ? String(format: "#EXT-X-START:TIME-OFFSET=%.3f,PRECISE=YES", startPosition)
+                : "#EXT-X-START:TIME-OFFSET=0",
         ] + media + [
             "#EXT-X-STREAM-INF:" + attributes.joined(separator: ","),
             HLSFileNames.mediaPlaylist,

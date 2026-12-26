@@ -43,19 +43,36 @@ final class FakeReleases: ReleaseFetching, @unchecked Sendable {
         return file
     }
 
-    /// A release `tag` whose yt-dlp_macos is `binary`, its sums saying `digest` (the right one by default).
-    static func release(_ tag: String, binary: Data, digest: String? = nil) -> FakeReleases {
+    /// A release `tag` whose yt-dlp_macos.zip holds `program` as its yt-dlp_macos, its sums saying `digest` (the right one by default).
+    static func release(_ tag: String, program: String, digest: String? = nil) throws -> FakeReleases {
         let folder = YtDlpUpdater.releaseBase.appendingPathComponent(tag, isDirectory: true)
-        let right = SHA256.hash(data: binary).map { String(format: "%02x", $0) }.joined()
+        let zip = try zip(program: program)
+        let right = SHA256.hash(data: zip).map { String(format: "%02x", $0) }.joined()
         let sums = """
         \(String(repeating: "1", count: 64))  yt-dlp
-        \(digest ?? right)  yt-dlp_macos
-        \(String(repeating: "2", count: 64))  yt-dlp_macos.zip
+        \(String(repeating: "2", count: 64))  yt-dlp_macos
+        \(digest ?? right)  yt-dlp_macos.zip
         """
         return FakeReleases(tag: tag, files: [
             folder.appendingPathComponent("SHA2-256SUMS"): Data(sums.utf8),
-            folder.appendingPathComponent("yt-dlp_macos"): binary,
+            folder.appendingPathComponent("yt-dlp_macos.zip"): zip,
         ])
+    }
+
+    /// As yt-dlp packs it: the program, and what it needs in `_internal`.
+    static func zip(program: String, named name: String = "yt-dlp_macos") throws -> Data {
+        let root = try TestSupport.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("unpacked")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("_internal"), withIntermediateDirectories: true)
+        try Data("library".utf8).write(to: folder.appendingPathComponent("_internal/lib"))
+        let executable = folder.appendingPathComponent(name)
+        try Data(program.utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let zip = root.appendingPathComponent("yt-dlp.zip")
+        let ditto = try Process.run(URL(fileURLWithPath: "/usr/bin/ditto"), arguments: ["-c", "-k", folder.path, zip.path])
+        ditto.waitUntilExit()
+        return try Data(contentsOf: zip)
     }
 }
 
@@ -70,17 +87,16 @@ final class CheckTimes: @unchecked Sendable {
 }
 
 struct YtDlpUpdaterTests {
-    let binary = Data("#!/bin/sh\necho new\n".utf8)
+    let program = "#!/bin/sh\necho new\n"
 
     func setUp(shipped: String? = "2026.10.01") throws -> YtDlpCopies {
         let root = try TestSupport.makeTemporaryDirectory()
         let bundle = root.appendingPathComponent("Paper Plane.app")
-        let helpers = bundle.appendingPathComponent("Contents/Helpers")
         let resources = bundle.appendingPathComponent("Contents/Resources")
-        try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        let folder = resources.appendingPathComponent("yt-dlp")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         if let shipped {
-            let executable = helpers.appendingPathComponent("yt-dlp")
+            let executable = folder.appendingPathComponent("yt-dlp_macos")
             try Data("#!/bin/sh\necho shipped\n".utf8).write(to: executable)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
             try "\(shipped)\n".write(to: resources.appendingPathComponent("yt-dlp.version"), atomically: true, encoding: .utf8)
@@ -95,26 +111,51 @@ struct YtDlpUpdaterTests {
                      lastCheck: { times.last }, setLastCheck: { times.last = $0 }, now: now)
     }
 
+    func program(_ version: String, in copies: YtDlpCopies) -> URL {
+        copies.updatedFolder.appendingPathComponent("yt-dlp-\(version)/yt-dlp_macos")
+    }
+
     func contents(of folder: URL) -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
     }
 
     @Test func aNewerReleaseIsInstalled() async throws {
         let copies = try setUp()
-        let installed = try await updater(copies, .release("2026.10.12", binary: binary)).update()
+        let installed = try await updater(copies, .release("2026.10.12", program: program)).update()
         #expect(installed)
-        #expect(try Data(contentsOf: copies.updatedFolder.appendingPathComponent("yt-dlp")) == binary)
+        #expect(try String(contentsOf: program("2026.10.12", in: copies), encoding: .utf8) == program)
+        #expect(FileManager.default.fileExists(atPath: copies.updatedFolder.appendingPathComponent("yt-dlp-2026.10.12/_internal/lib").path))
         #expect(try String(contentsOf: copies.updatedFolder.appendingPathComponent("yt-dlp.version"), encoding: .utf8) == "2026.10.12\n")
-        #expect(copies.current()?.executable == copies.updatedFolder.appendingPathComponent("yt-dlp"))
-        #expect(contents(of: copies.updatedFolder) == ["yt-dlp", "yt-dlp.version"])
+        #expect(copies.current()?.executable == program("2026.10.12", in: copies))
+        #expect(contents(of: copies.updatedFolder) == ["yt-dlp-2026.10.12", "yt-dlp.version"])
+
+        // The version it replaces may still be looking at a page, so it goes with the update after.
+        _ = try await updater(copies, .release("2026.10.13", program: program)).update()
+        #expect(contents(of: copies.updatedFolder) == ["yt-dlp-2026.10.12", "yt-dlp-2026.10.13", "yt-dlp.version"])
+        _ = try await updater(copies, .release("2026.10.14", program: program)).update()
+        #expect(contents(of: copies.updatedFolder) == ["yt-dlp-2026.10.13", "yt-dlp-2026.10.14", "yt-dlp.version"])
+    }
+
+    /// The right file, but not one yt-dlp can be run from: the copy that worked still is.
+    @Test func aDownloadWithoutAProgramIsRefused() async throws {
+        let copies = try setUp()
+        let releases = try FakeReleases.release("2026.10.12", program: program)
+        let zip = try FakeReleases.zip(program: program, named: "something-else")
+        let folder = YtDlpUpdater.releaseBase.appendingPathComponent("2026.10.12", isDirectory: true)
+        releases.files[folder.appendingPathComponent("yt-dlp_macos.zip")] = zip
+        let digest = SHA256.hash(data: zip).map { String(format: "%02x", $0) }.joined()
+        releases.files[folder.appendingPathComponent("SHA2-256SUMS")] = Data("\(digest)  yt-dlp_macos.zip\n".utf8)
+        await #expect(throws: YtDlpUpdateError.notAProgram) { try await updater(copies, releases).update() }
+        #expect(contents(of: copies.updatedFolder).isEmpty)
+        #expect(copies.current()?.version == YtDlpVersion("2026.10.01"))
     }
 
     @Test func theSameVersionIsLeftAlone() async throws {
         let copies = try setUp(shipped: "2026.10.12")
-        let releases = FakeReleases.release("2026.10.12", binary: binary)
+        let releases = try FakeReleases.release("2026.10.12", program: program)
         #expect(try await updater(copies, releases).update() == false)
         #expect(releases.requests == ["latest"])
-        let older = FakeReleases.release("2026.09.30", binary: binary)
+        let older = try FakeReleases.release("2026.09.30", program: program)
         #expect(try await updater(copies, older).update() == false)
         #expect(contents(of: copies.updatedFolder).isEmpty)
     }
@@ -122,7 +163,7 @@ struct YtDlpUpdaterTests {
     /// No copy at all (a development build, or one deleted): the latest is fetched.
     @Test func aMissingYtDlpIsInstalled() async throws {
         let copies = try setUp(shipped: nil)
-        #expect(try await updater(copies, .release("2026.10.12", binary: binary)).update())
+        #expect(try await updater(copies, .release("2026.10.12", program: program)).update())
         #expect(copies.current()?.version == YtDlpVersion("2026.10.12"))
     }
 
@@ -130,18 +171,18 @@ struct YtDlpUpdaterTests {
     /// still does.
     @Test func aMismatchedDownloadLeavesTheOldCopy() async throws {
         let copies = try setUp()
-        _ = try await updater(copies, .release("2026.10.05", binary: Data("old".utf8))).update()
-        let releases = FakeReleases.release("2026.10.12", binary: binary, digest: String(repeating: "a", count: 64))
+        _ = try await updater(copies, .release("2026.10.05", program: "old")).update()
+        let releases = try FakeReleases.release("2026.10.12", program: program, digest: String(repeating: "a", count: 64))
         await #expect(throws: YtDlpUpdateError.mismatch) { try await updater(copies, releases).update() }
-        #expect(try Data(contentsOf: copies.updatedFolder.appendingPathComponent("yt-dlp")) == Data("old".utf8))
+        #expect(try String(contentsOf: program("2026.10.05", in: copies), encoding: .utf8) == "old")
         #expect(copies.current()?.version == YtDlpVersion("2026.10.05"))
-        #expect(contents(of: copies.updatedFolder) == ["yt-dlp", "yt-dlp.version"])
+        #expect(contents(of: copies.updatedFolder) == ["yt-dlp-2026.10.05", "yt-dlp.version"])
     }
 
     @Test func aFailedDownloadLeavesNothingBehind() async throws {
         let copies = try setUp()
-        let releases = FakeReleases.release("2026.10.12", binary: binary)
-        releases.files.removeValue(forKey: YtDlpUpdater.releaseBase.appendingPathComponent("2026.10.12/yt-dlp_macos"))
+        let releases = try FakeReleases.release("2026.10.12", program: program)
+        releases.files.removeValue(forKey: YtDlpUpdater.releaseBase.appendingPathComponent("2026.10.12/yt-dlp_macos.zip"))
         await #expect(throws: (any Error).self) { try await updater(copies, releases).update() }
         #expect(contents(of: copies.updatedFolder).isEmpty)
         #expect(copies.current()?.version == YtDlpVersion("2026.10.01"))
@@ -160,19 +201,19 @@ struct YtDlpUpdaterTests {
     /// Spec §5.3: only from github.com/yt-dlp/yt-dlp releases.
     @Test func filesComeOnlyFromTheReleaseFolder() async throws {
         let copies = try setUp()
-        let releases = FakeReleases.release("2026.10.12", binary: binary)
+        let releases = try FakeReleases.release("2026.10.12", program: program)
         _ = try await updater(copies, releases).update()
         #expect(releases.requests == [
             "latest",
             "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.12/SHA2-256SUMS",
-            "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.12/yt-dlp_macos",
+            "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.12/yt-dlp_macos.zip",
         ])
     }
 
     /// Spec §5.3: at most once a day.
     @Test func checksAtMostOnceADay() async throws {
         let copies = try setUp(shipped: "2026.10.12")
-        let releases = FakeReleases.release("2026.10.12", binary: binary)
+        let releases = try FakeReleases.release("2026.10.12", program: program)
         let times = CheckTimes()
         let start = Date(timeIntervalSinceReferenceDate: 800_000_000)
         for (hours, checks) in [(0.0, 1), (1, 1), (23.9, 1), (24.1, 2), (30, 2), (-5, 3)] {
@@ -185,7 +226,7 @@ struct YtDlpUpdaterTests {
     /// bad links in a row cost one request, not one each.
     @Test func aFailureChecksAgainOnlyAfterAnHour() async throws {
         let copies = try setUp(shipped: "2026.10.12")
-        let releases = FakeReleases.release("2026.10.12", binary: binary)
+        let releases = try FakeReleases.release("2026.10.12", program: program)
         let times = CheckTimes()
         let start = Date(timeIntervalSinceReferenceDate: 800_000_000)
         for (minutes, checks) in [(0.0, 1), (10, 1), (59, 1), (61, 2), (62, 2)] {
@@ -204,7 +245,7 @@ struct YtDlpUpdaterTests {
 
     @Test func aFailedCheckIsTriedAgainNextLaunch() async throws {
         let copies = try setUp()
-        let releases = FakeReleases.release("2026.10.12", binary: binary)
+        let releases = try FakeReleases.release("2026.10.12", program: program)
         releases.failsLatest = true
         let times = CheckTimes()
         #expect(await updater(copies, releases, times: times).updateIfDue() == false)
@@ -220,29 +261,33 @@ struct YtDlpUpdaterTests {
         try FileManager.default.createDirectory(at: copies.updatedFolder, withIntermediateDirectories: true)
         let leftover = copies.updatedFolder.appendingPathComponent(".yt-dlp-0E8B1E9A-0000-0000-0000-000000000000.download")
         try Data(count: 1000).write(to: leftover)
-        _ = try await updater(copies, .release("2026.10.12", binary: binary)).update()
-        #expect(contents(of: copies.updatedFolder) == ["yt-dlp", "yt-dlp.version"])
+        try FileManager.default.createDirectory(
+            at: copies.updatedFolder.appendingPathComponent(".yt-dlp-0E8B1E9A-0000-0000-0000-000000000001.unpacked"), withIntermediateDirectories: true)
+        // The single file that versions of the app before folders kept.
+        try Data(count: 1000).write(to: copies.updatedFolder.appendingPathComponent("yt-dlp"))
+        _ = try await updater(copies, .release("2026.10.12", program: program)).update()
+        #expect(contents(of: copies.updatedFolder) == ["yt-dlp-2026.10.12", "yt-dlp.version"])
     }
 
     @Test func theInstalledCopyIsExecutableInAPrivateFolder() async throws {
         let copies = try setUp()
-        _ = try await updater(copies, .release("2026.10.12", binary: binary)).update()
+        _ = try await updater(copies, .release("2026.10.12", program: program)).update()
         let files = FileManager.default
         #expect(try files.attributesOfItem(atPath: copies.updatedFolder.path)[.posixPermissions] as? Int == 0o700)
-        #expect(try files.attributesOfItem(atPath: copies.updatedFolder.appendingPathComponent("yt-dlp").path)[.posixPermissions] as? Int == 0o755)
+        #expect(try files.attributesOfItem(atPath: program("2026.10.12", in: copies).path)[.posixPermissions] as? Int == 0o755)
     }
 
     /// A launch check and a failed extraction can ask at once: one download.
     @Test func twoUpdatesAtOnceDownloadOnce() async throws {
         let copies = try setUp()
-        let releases = FakeReleases.release("2026.10.12", binary: binary)
+        let releases = try FakeReleases.release("2026.10.12", program: program)
         releases.delay = .milliseconds(300)
         let shared = updater(copies, releases)
         async let first = shared.update()
         async let second = shared.update()
         let results = try await [first, second]
         #expect(results.contains(true))
-        #expect(releases.requests.filter { $0.hasSuffix("/yt-dlp_macos") }.count == 1)
+        #expect(releases.requests.filter { $0.hasSuffix("/yt-dlp_macos.zip") }.count == 1)
     }
 
     @Test func sumsLinesAreReadExactly() {

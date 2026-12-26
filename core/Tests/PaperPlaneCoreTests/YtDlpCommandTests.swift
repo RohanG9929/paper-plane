@@ -26,6 +26,14 @@ struct YtDlpCommandTests {
         #expect(!YtDlpCommand.arguments(page: page, cacheFolder: cache).contains("--ffmpeg-location"))
     }
 
+    /// YouTube's JavaScript runs in the app's own Deno.
+    @Test func argumentsNameTheAppsDeno() {
+        let deno = URL(fileURLWithPath: "/Applications/Paper Plane.app/Contents/Helpers/deno")
+        let arguments = YtDlpCommand.arguments(page: page, cacheFolder: cache, deno: deno)
+        #expect(Array(arguments.drop { $0 != "--js-runtimes" }.prefix(2)) == ["--js-runtimes", "deno:\(deno.path)"])
+        #expect(!YtDlpCommand.arguments(page: page, cacheFolder: cache).contains("--js-runtimes"))
+    }
+
     /// The owner's own yt-dlp configuration never applies, and the cookie arrives on stdin (decision 5).
     @Test func argumentsReadConfigurationOnlyFromStandardInput() {
         let arguments = YtDlpCommand.arguments(page: page, cacheFolder: cache)

@@ -292,6 +292,22 @@ struct TVTrafficTests {
         // Not held again while it rests; without a rest, straight away.
         #expect(rests ? recorder.seen.count == 2 : recorder.seen.dropFirst(2).first == "hold")
     }
+
+    /// Short segments have the TV asking every couple of seconds. Downloads get most of the time
+    /// between, but a jump still has them hold at once.
+    @Test func aBusyTVLeavesTimeForDownloads() async throws {
+        let traffic = TVTraffic(linger: .milliseconds(500), longestHold: .seconds(60), rest: .zero)
+        let recorder = Recorder()
+        _ = traffic.add(recorder.download)
+        traffic.fetchBegan()
+        traffic.fetchEnded()
+        try await eventually { recorder.seen.count == 2 }
+        traffic.fetchBegan() // the next segment, soon after
+        traffic.fetchEnded()
+        #expect(recorder.seen == ["hold", "release"])
+        traffic.expectFetch()
+        #expect(recorder.seen == ["hold", "release", "hold"])
+    }
 }
 
 /// The TV keeps its connections: opening one over busy Wi-Fi can take seconds.

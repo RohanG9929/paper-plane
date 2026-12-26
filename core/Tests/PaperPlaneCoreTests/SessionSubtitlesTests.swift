@@ -59,7 +59,8 @@ struct SessionSubtitlesTests {
         let status = await TestSupport.playerItemStatus(server.url("master.m3u8"))
         server.stop()
         await session.stop()
-        #expect(group?.options.map(\.displayName) == ["English"])
+        // macOS 27 adds translations of its own after it.
+        #expect(group?.options.first?.displayName == "English")
         #expect(status == .readyToPlay)
     }
 

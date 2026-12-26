@@ -368,7 +368,7 @@ struct PagePlaybackTests {
             (.failed(reason: nil), "Paper Plane couldn't get this video from the page."),
             (.timedOut, "The site took too long to answer. Try again."),
             (.unreachable, "Paper Plane couldn't reach the site. Check your connection, then try again."),
-            (.needsJavaScriptRuntime, "YouTube now needs Deno to give Paper Plane this video. Install it with \"brew install deno\" in Terminal, then try again."),
+            (.needsJavaScriptRuntime, "YouTube has changed how it sends videos, and this copy of Paper Plane can't follow. Get the latest version, then try again."),
         ]
         for (failure, message) in messages {
             #expect(PlaybackError.message(for: failure, origin: .link) == message)

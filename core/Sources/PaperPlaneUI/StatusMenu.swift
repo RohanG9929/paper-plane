@@ -7,6 +7,13 @@ public enum StatusMenu {
             case selectAudio(String)
             /// nil turns subtitles off.
             case selectSubtitle(String?)
+            /// Seconds later than now; negative is earlier.
+            case moveSubtitles(Double)
+            case resetSubtitleTiming
+            case playNext
+            /// A `RemoteState.Recent.id`.
+            case playRecent(String)
+            case clearRecents
         }
 
         public var title: String
@@ -40,6 +47,9 @@ public enum StatusMenu {
                 items.append(Item("Dismiss", .stop))
             } else {
                 items.append(Item(state.playButtonLabel, .togglePlay, isEnabled: state.canControlPlayback))
+                if let next = state.upNext.first {
+                    items.append(Item("Play Next: \(next.title)", .playNext))
+                }
                 items.append(Item("Stop", .stop, key: "."))
             }
             if state.showsAudioChoices {
@@ -51,20 +61,35 @@ public enum StatusMenu {
                 items.append(Item("Subtitles", submenu: [Item("Off", .selectSubtitle(nil), isChecked: state.subtitle == nil)]
                     + state.subtitleChoices.map {
                         Item($0.name, .selectSubtitle($0.id), isChecked: $0.id == state.subtitle)
-                    }))
+                    } + timing(of: state)))
             }
             items.append(.separator)
         }
         items += [
             Item("Open Video…", .openVideo, key: "o"),
             Item("Play Copied Link", .playCopiedLink, key: "v"),
-            Item("Show Paper Plane", .showRemote, key: "1"),
+        ]
+        if !state.recents.isEmpty {
+            items.append(Item("Recently Played", submenu: state.recents.map { Item($0.title, .playRecent($0.id)) }
+                + [.separator, Item("Clear", .clearRecents)]))
+        }
+        items += [            Item("Show Paper Plane", .showRemote, key: "1"),
             .separator,
             Item("Settings…", .settings, key: ","),
             .separator,
             Item("Quit Paper Plane", .quit, key: "q"),
         ]
         return items
+    }
+
+    /// Moving the subtitles, below their names, once they're on.
+    private static func timing(of state: RemoteState) -> [Item] {
+        guard state.canMoveSubtitles, let delay = state.subtitleDelay else { return [] }
+        return [
+            .separator,
+            Item("Show Earlier", .moveSubtitles(-SubtitleTiming.step)),
+            Item("Show Later", .moveSubtitles(SubtitleTiming.step)),
+        ] + (delay == 0 ? [] : [Item("Reset Timing (\(TimeText.delay(delay)))", .resetSubtitleTiming)])
     }
 }
 

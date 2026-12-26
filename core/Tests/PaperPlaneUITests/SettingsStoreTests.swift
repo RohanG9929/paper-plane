@@ -12,6 +12,7 @@ struct SettingsStoreTests {
         #expect(!store.allowSurround)
         #expect(!store.convertHDRToSDR)
         #expect(!store.alwaysBurnInSubtitles)
+        #expect(store.playsNextEpisode && store.remembersPlayback)
         #expect(SettingsStore.settings(from: defaults) == PlaybackSettings(profile: .default, alwaysBurnInSubtitles: false))
     }
 
@@ -20,10 +21,17 @@ struct SettingsStoreTests {
         store.allowSurround = true
         store.convertHDRToSDR = true
         store.alwaysBurnInSubtitles = true
+        store.playsNextEpisode = false
+        var forgotten = false
+        store.forget = { forgotten = true }
+        store.remembersPlayback = false
+        #expect(forgotten) // what was already remembered goes too
         #expect(SettingsStore.settings(from: defaults) == PlaybackSettings(
-            profile: OutputProfile(surround: true, hdr: false), alwaysBurnInSubtitles: true))
+            profile: OutputProfile(surround: true, hdr: false), alwaysBurnInSubtitles: true, playsNextEpisode: false,
+            remembersPlayback: false))
 
         let reopened = SettingsStore(defaults: defaults)
         #expect(reopened.allowSurround && reopened.convertHDRToSDR && reopened.alwaysBurnInSubtitles)
+        #expect(!reopened.playsNextEpisode && !reopened.remembersPlayback)
     }
 }

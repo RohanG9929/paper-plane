@@ -211,7 +211,7 @@ These rows have **not** been run on the Sony. Each needs the owner at the TV or 
 
 Checked on a Mac on 2026-12-25, with no TV: the core, interface and extension tests, a Release build, a public YouTube video looked up with the bundled yt-dlp and Deno, `scripts/measure-speed.sh`, and the bridge, extension and quit checks against that build.
 
-Some of these were run on the Sony on 2026-12-26 with a script pressing the remote's buttons, going by the position the TV reported: nobody checked the picture and sound except where it says so. The sound and YouTube fixes below came after that, and have **not** been on the TV.
+Some of these were run on the Sony on 2026-12-26 with a script pressing the remote's buttons, going by the position the TV reported: nobody checked the picture and sound except where it says so. The sound and YouTube fixes below were run on it later that day, with the owner watching.
 
 | # | Check | Expected | Result |
 |---|---|---|---|
@@ -234,5 +234,5 @@ Found on 2026-12-26, on the Sony and then with a Mac standing in for it:
 
 | # | Check | Expected | Result |
 |---|---|---|---|
-| R9 | Resume a film part-way, then a YouTube video; skip a long way in each | Lips and voices match each time | Needs the owner at the TV |
-| R10 | Start a YouTube video three times, with long skips | It never gets stuck; it plays within a few seconds | Needs the owner at the TV |
+| R9 | Resume a film part-way, then a YouTube video; skip a long way in each | Lips and voices match each time | **Works.** The owner confirmed the sound |
+| R10 | Start a YouTube video three times, with long skips | It never gets stuck; it plays within a few seconds | **Works**, in two videos started once each: playing 5.1 and 5.4 s after the TV was chosen or the video was ready, and 2.1–4.3 s after each of six long skips |
